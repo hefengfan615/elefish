@@ -306,8 +306,7 @@ bool PipeStruct::LineInput(char *szLineStr) {
         }
         return true;
       }
-      strcpy(szLineStr, "quit");
-      return true;
+      return false;
     }
     ReadInput();
   }

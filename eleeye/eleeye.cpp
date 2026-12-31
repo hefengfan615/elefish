@@ -29,6 +29,8 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
 #include "position.h"
 #include "hash.h"
 #include "search.h"
+
+bool InputEof(void);
 #include "nnue.h"
 
 const int INTERRUPT_COUNT = 4096; // 搜索若干结点后调用中断
@@ -92,6 +94,11 @@ int main(void) {
 
   // 以下是接收指令和提供对策的循环体
   while (!Search.bQuit) {
+#ifdef __EMSCRIPTEN__
+    if (InputEof()) {
+      break;
+    }
+#endif
     switch (IdleLine(UcciComm, Search.bDebug)) {
     case UCCI_COMM_ISREADY:
       PrintLn("readyok");

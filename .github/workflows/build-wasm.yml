@@ -36,7 +36,21 @@ jobs:
       - name: Test wasm engine (go depth 10)
         run: |
           cd wasm
-          timeout 1200 python3 ../eleeye/test_wasm.py
+          cat > /tmp/elefish_test.in <<'EOF'
+          ucci
+          isready
+          position startpos
+          go depth 10
+          EOF
+          timeout 900 node ./elefish.js < /tmp/elefish_test.in > /tmp/elefish_test.out 2>&1 || {
+            cat /tmp/elefish_test.out
+            exit 1
+          }
+          cat /tmp/elefish_test.out
+          grep -q "info string NNUE evaluation using" /tmp/elefish_test.out
+          grep -q "ucciok" /tmp/elefish_test.out
+          grep -q "info depth 10" /tmp/elefish_test.out
+          grep -q "bestmove " /tmp/elefish_test.out
 
       - name: Push wasm engine files
         run: |

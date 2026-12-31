@@ -316,3 +316,11 @@ UcciCommEnum BusyLine(UcciCommStruct &UcciComm, bool bDebug) {
     return UCCI_COMM_UNKNOWN;
   }
 }
+
+bool InputEof(void) {
+#ifdef __EMSCRIPTEN__
+  return pipeStd.nEof != 0;
+#else
+  return false;
+#endif
+}
