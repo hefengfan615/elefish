@@ -8,6 +8,7 @@ OUT_DIR="${1:-../wasm}"
 mkdir -p "$OUT_DIR"
 
 CXXFLAGS="-O2 -std=c++17 -DNDEBUG -fno-exceptions -pthread -msimd128 \
+-msse -msse2 -mssse3 -msse4.1 \
 -DUSE_POPCNT -DUSE_SLOPPY_ATOMICS -DUSE_SSE41 -DUSE_SSSE3 -DUSE_SSE2 \
 -DIS_64BIT -DARCH=wasm32"
 
