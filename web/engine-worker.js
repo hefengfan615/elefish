@@ -30,19 +30,50 @@ function handleLine(line) {
     searchState.nodes = parseInt(m[2], 10);
     return;
   }
-  m = /^info depth (\d+) score (?:cp )?(-?\d+) pv(?:\s+(.*))?$/.exec(line);
-  if (m) {
-    var pv = m[3] ? m[3].trim().split(/\s+/) : [];
-    post({
-      type: "info",
-      info: {
-        depth: parseInt(m[1], 10),
-        score: parseInt(m[2], 10),
-        pv: pv,
-        millis: searchState.time || 0,
-        nodes: searchState.nodes || 0
+  if (line.indexOf("info depth ") === 0) {
+    var tokens = line.split(/\s+/);
+    var parsed = {};
+    var pv = [];
+    for (var i = 1; i < tokens.length; i ++) {
+      var key = tokens[i];
+      if (key === "pv") {
+        pv = tokens.slice(i + 1);
+        break;
       }
-    });
+      if (key === "score") {
+        if (tokens[i + 1] === "cp") {
+          parsed.score = parseInt(tokens[i + 2], 10);
+          i += 2;
+        } else {
+          parsed.score = parseInt(tokens[i + 1], 10);
+          i += 1;
+        }
+        continue;
+      }
+      if (key === "depth" || key === "seldepth" || key === "nodes" ||
+          key === "nps" || key === "hashfull" || key === "time") {
+        parsed[key] = parseInt(tokens[i + 1], 10) || 0;
+        i ++;
+      }
+    }
+    if (parsed.depth !== undefined && parsed.score !== undefined) {
+      var timeMs = parsed.time || searchState.time || 0;
+      var nodes = parsed.nodes || searchState.nodes || 0;
+      searchState.lastScore = parsed.score;
+      post({
+        type: "info",
+        info: {
+          depth: parsed.depth,
+          seldepth: parsed.seldepth || parsed.depth,
+          score: parsed.score,
+          pv: pv,
+          millis: timeMs,
+          nodes: nodes,
+          nps: parsed.nps || (timeMs > 0 ? Math.round(nodes * 1000 / timeMs) : 0),
+          hashfull: parsed.hashfull || 0
+        }
+      });
+    }
     return;
   }
   m = /^bestmove (\S+)/.exec(line);
@@ -191,14 +222,15 @@ self.onmessage = function(event) {
       post({ type: "error", message: "engine not ready" });
       return;
     }
-    searchState = { time: 0, nodes: 0, bestmove: "" };
+    searchState = { time: 0, nodes: 0, bestmove: "", lastScore: 0 };
     try {
       engine.ccall("elefish_set_position", null, ["string"], [msg.fen]);
       engine.ccall("elefish_go", null, ["number", "number"], [msg.depth || 0, msg.millis || 0]);
       flushOutBuf();
       var best = searchState.bestmove;
+      var bestScore = searchState.lastScore;
       searchState = null;
-      post({ type: "bestmove", move: best });
+      post({ type: "bestmove", move: best, score: bestScore });
     } catch (err) {
       searchState = null;
       post({ type: "error", message: "" + (err && err.message ? err.message : err) });

@@ -30,27 +30,41 @@ static char szFen[LINE_INPUT_MAX_CHAR];
 static uint32_t dwCoordList[MAX_MOVE_NUM];
 
 static bool ParsePos(UcciCommStruct &UcciComm, char *lp) {
-  int i;
-  // 首先判断是否指定了FEN串
+  int i, nMoveNum = 0;
+  char *lpMoves = NULL;
   if (StrEqvSkip(lp, "fen ")) {
+    lpMoves = (char *) strcasestr(lp, " moves ");
+    if (lpMoves != NULL) {
+      *lpMoves = '\0';
+      lpMoves += 7;
+    }
     strcpy(szFen, lp);
     UcciComm.szFenStr = szFen;
-  // 然后判断是否是startpos
-  } else if (StrEqv(lp, "startpos")) {
+  } else if (StrEqvSkip(lp, "startpos")) {
     UcciComm.szFenStr = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w";
-  // 如果两者都不是，就立即返回
+    if (*lp != '\0') {
+      if (*lp != ' ') {
+        return false;
+      }
+      lp ++;
+      if (StrEqvSkip(lp, "moves ")) {
+        lpMoves = lp;
+      } else {
+        return false;
+      }
+    }
   } else {
     return false;
   }
-  // 然后寻找是否指定了后续着法，即是否有"moves"关键字
   UcciComm.nMoveNum = 0;
-  if (StrScanSkip(lp, " moves ")) {
-    *(lp - strlen(" moves ")) = '\0';
-    UcciComm.nMoveNum = MIN((int) (strlen(lp) + 1) / 5, MAX_MOVE_NUM); // 提示："moves"后面的每个着法都是1个空格和4个字符
-    for (i = 0; i < UcciComm.nMoveNum; i ++) {
-      dwCoordList[i] = *(uint32_t *) lp; // 4个字符可转换为一个"uint32_t"，存储和处理起来方便
-      lp += sizeof(uint32_t) + 1;
+  UcciComm.lpdwMovesCoord = NULL;
+  if (lpMoves != NULL) {
+    nMoveNum = MIN((int) (strlen(lpMoves) + 1) / 5, MAX_MOVE_NUM);
+    for (i = 0; i < nMoveNum; i ++) {
+      dwCoordList[i] = 0;
+      memcpy(&dwCoordList[i], lpMoves + i * 5, MIN(4, (int) strlen(lpMoves + i * 5)));
     }
+    UcciComm.nMoveNum = nMoveNum;
     UcciComm.lpdwMovesCoord = dwCoordList;
   }
   return true;
@@ -215,6 +229,9 @@ UcciCommEnum IdleLine(UcciCommStruct &UcciComm, bool bDebug) {
     return UCCI_COMM_SETOPTION;
 
   // 3. "position {<special_position> | fen <fen_string>} [moves <move_list>]"指令
+  } else if (StrEqv(lp, "ucinewgame")) {
+    return UCCI_COMM_NEWGAME;
+
   } else if (StrEqvSkip(lp, "position ")) {
     return ParsePos(UcciComm, lp) ? UCCI_COMM_POSITION : UCCI_COMM_UNKNOWN;
 

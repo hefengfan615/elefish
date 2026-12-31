@@ -32,6 +32,70 @@ HashStruct *hshItems;
 #ifdef HASH_QUIESC
   HashStruct *hshItemsQ;
 #endif
+static uint8_t *pucHashAge = NULL;
+static uint8_t ucHashGen = 1;
+
+static inline void SetHashSlotAge(int nLayer, const PositionStruct &pos, uint8_t ucAge) {
+  pucHashAge[(pos.zobr.dwKey + nLayer) & nHashMask] = ucAge;
+}
+
+static inline uint8_t HashSlotAge(int nLayer, const PositionStruct &pos) {
+  return pucHashAge[(pos.zobr.dwKey + nLayer) & nHashMask];
+}
+
+void ClearHash(void) {
+  if (hshItems != NULL) {
+    memset(hshItems, 0, (nHashMask + 1) * sizeof(HashStruct));
+  }
+#ifdef HASH_QUIESC
+  if (hshItemsQ != NULL) {
+    memset(hshItemsQ, 0, (nHashMask + 1) * sizeof(HashStruct));
+  }
+#endif
+  if (pucHashAge != NULL) {
+    memset(pucHashAge, 0, (nHashMask + 1) * HASH_LAYERS * sizeof(uint8_t));
+  }
+  ucHashGen = 1;
+}
+
+void NewHash(int nHashScale) {
+  nHashMask = ((1 << nHashScale) / sizeof(HashStruct)) - 1;
+  hshItems = new HashStruct[nHashMask + 1];
+  pucHashAge = new uint8_t[(nHashMask + 1) * HASH_LAYERS];
+#ifdef HASH_QUIESC
+  hshItemsQ = new HashStruct[nHashMask + 1];
+#endif
+  ClearHash();
+}
+
+void DelHash(void) {
+  delete[] hshItems;
+  delete[] pucHashAge;
+  hshItems = NULL;
+  pucHashAge = NULL;
+#ifdef HASH_QUIESC
+  delete[] hshItemsQ;
+  hshItemsQ = NULL;
+#endif
+}
+
+void AgeHash(void) {
+  ucHashGen ++;
+  if (ucHashGen == 0) {
+    memset(pucHashAge, 0, (nHashMask + 1) * HASH_LAYERS * sizeof(uint8_t));
+    ucHashGen = 1;
+  }
+}
+
+int HashFull(void) {
+  int i, nUsed = 0, nSample = MIN(1000, nHashMask + 1);
+  for (i = 0; i < nSample; i ++) {
+    if (hshItems[i].dwZobristLock0 != 0 || hshItems[i].dwZobristLock1 != 0) {
+      nUsed ++;
+    }
+  }
+  return nSample > 0 ? nUsed * 1000 / nSample : 0;
+}
 
 // 存储置换表局面信息
 void RecordHash(const PositionStruct &pos, int nFlag, int vl, int nDepth, int mv) {
@@ -57,13 +121,14 @@ void RecordHash(const PositionStruct &pos, int nFlag, int vl, int nDepth, int mv
   }
 
   // 2. 逐层试探置换表；
-  nMinDepth = 512;
+  nMinDepth = 2048;
   nMinLayer = 0;
   for (i = 0; i < HASH_LAYERS; i ++) {
     hsh = HASH_ITEM(pos, i);
 
     // 3. 如果试探到一样的局面，那么更新置换表信息即可；
     if (HASH_POS_EQUAL(hsh, pos)) {
+      SetHashSlotAge(i, pos, ucHashGen);
       // 如果深度更深，或者边界缩小，都可更新置换表的值
       if ((nFlag & HASH_ALPHA) != 0 && (hsh.ucAlphaDepth <= nDepth || hsh.svlAlpha >= vl)) {
         hsh.ucAlphaDepth = nDepth;
@@ -85,7 +150,10 @@ void RecordHash(const PositionStruct &pos, int nFlag, int vl, int nDepth, int mv
     // 4. 如果不是一样的局面，那么获得深度最小的置换表项；
     nHashDepth = MAX((hsh.ucAlphaDepth == 0 ? 0 : hsh.ucAlphaDepth + 256),
         (hsh.wmv == 0 ? hsh.ucBetaDepth : hsh.ucBetaDepth + 256));
-    __ASSERT(nHashDepth < 512);
+    if (HashSlotAge(i, pos) == ucHashGen) {
+      nHashDepth += 512;
+    }
+    __ASSERT(nHashDepth < 2048);
     if (nHashDepth < nMinDepth) {
       nMinDepth = nHashDepth;
       nMinLayer = i;
@@ -107,6 +175,7 @@ void RecordHash(const PositionStruct &pos, int nFlag, int vl, int nDepth, int mv
     hsh.svlBeta = vl;
   }
   HASH_ITEM(pos, nMinLayer) = hsh;
+  SetHashSlotAge(nMinLayer, pos, ucHashGen);
 }
 
 /* 判断获取置换表要符合哪些条件，置换表的分值针对四个不同的区间有不同的处理：
@@ -203,6 +272,7 @@ int ProbeHash(const PositionStruct &pos, int vlAlpha, int vlBeta, int nDepth, bo
   for (i = 0; i < HASH_LAYERS; i ++) {
     hsh = HASH_ITEM(pos, i);
     if (HASH_POS_EQUAL(hsh, pos)) {
+      SetHashSlotAge(i, pos, ucHashGen);
       mv = hsh.wmv;
       __ASSERT(mv == 0 || pos.LegalMove(mv));
       break;
@@ -234,6 +304,18 @@ int ProbeHash(const PositionStruct &pos, int vlAlpha, int vlBeta, int nDepth, bo
     }
   }
   return -MATE_VALUE;
+}
+
+int ProbeHashMove(const PositionStruct &pos) {
+  int i;
+  HashStruct hsh;
+  for (i = 0; i < HASH_LAYERS; i ++) {
+    hsh = HASH_ITEM(pos, i);
+    if (HASH_POS_EQUAL(hsh, pos)) {
+      return hsh.wmv;
+    }
+  }
+  return 0;
 }
 
 #ifdef HASH_QUIESC

@@ -98,14 +98,22 @@ label {
   word-break: keep-all;
 }
 .thinking-detail .info {
-  padding-bottom: 10px;
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid #e8e8e8;
+  line-height: 1.5;
 }
 .thinking-detail .info .brief {
   font-weight: 700;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
+  white-space: normal;
+  word-break: break-all;
 }
 .thinking-detail .pv {
   font-size: 0.8rem;
+  white-space: normal;
+  word-break: break-all;
+  color: #333;
 }
 .thinking-detail .message {
   text-align: center;
@@ -458,21 +466,27 @@ function renderInfoEntry(pos, info) {
     cls = info.score >= 0 ? "advantage" : "disadvantage";
     scoreText = (info.score > 0 ? "+" : "") + info.score;
   }
-  var cn = move2Chinese(pos, info.move);
+  var hasMove = info.move && pos.legalMove(info.move);
+  var cn = hasMove ? move2Chinese(pos, info.move) : "";
   var pvText = pvToChinese(pos, info.pv);
   if (!pvText) {
-    pvText = cn;
+    pvText = cn || "—";
   }
+  var timeText = info.millis < 1000 ?
+      Math.max(0, Math.round(info.millis)) + "ms" : (info.millis / 1000).toFixed(2) + "s";
+  var hashText = ((info.hashfull || 0) / 10).toFixed(1) + "%";
   var div = document.createElement("div");
   div.className = "info " + cls;
   var brief = document.createElement("div");
   brief.className = "brief";
-  brief.textContent = "深度: " + info.depth + " " + sideLabel + ": " + scoreText +
-      " 耗时: " + (info.millis / 1000).toFixed(1) + "s NPS: " + formatNps(info.nps) +
-      " 节点: " + info.nodes;
+  brief.textContent = "深度: " + info.depth + "/" + (info.seldepth || info.depth) +
+      " " + sideLabel + ": " + scoreText +
+      (cn ? " 最佳: " + cn : "") + " 耗时: " + timeText +
+      " NPS: " + formatNps(info.nps || 0) + " 节点: " + info.nodes +
+      " 置换表: " + hashText;
   var pv = document.createElement("div");
   pv.className = "pv";
-  pv.textContent = pvText;
+  pv.textContent = "变化: " + pvText;
   div.appendChild(brief);
   div.appendChild(pv);
   infoListEl.appendChild(div);
@@ -487,7 +501,7 @@ board.onInfo = function(info) {
 board.onSearchDone = function(mv, desc, hadInfo) {
   if (!hadInfo) {
     clearInfoPanel();
-    appendInfoMessage("开局库着法：" + move2ChineseAfterMove(board.pos, mv));
+    appendInfoMessage("电脑着法：" + move2ChineseAfterMove(board.pos, mv));
   }
 };
 resetInfoPanel();
@@ -530,7 +544,7 @@ WasmEngine.init(function(msg) {
   loadingTextEl.textContent = "引擎加载失败：" + msg;
   loadingSubEl.innerHTML = "请检查网络后 <span class=\"loading-reload\" onclick=\"location.reload()\">点我重新加载</span>";
 });
-board.millis = 10;
+level_change();
 board.computer = 1;
 board.onAddMove = function() {
   var counter = (board.pos.mvList.length >> 1);
@@ -582,7 +596,6 @@ function hint_click() {
       return;
     }
     board.setHint(mv);
-    clearInfoPanel();
     appendInfoMessage("提示着法：" + move2Chinese(board.pos, mv));
   });
 }

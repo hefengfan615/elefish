@@ -1,62 +1,71 @@
 /*
-search.h/search.cpp - Source Code for ElephantEye, Part VIII
+search.cpp - Source Code for Elefish
 
-ElephantEye - a Chinese Chess Program (UCCI Engine)
-Designed by Morning Yellow, Version: 3.32, Last Modified: May 2012
-Copyright (C) 2004-2012 www.xqbase.com
+Minimal alpha-beta engine derived from ElephantEye, with Pikafish-style
+late move reductions, reverse futility pruning, quiescence pruning,
+generation-aged transposition table reuse and per-depth PV reporting.
 
-This library is free software; you can redistribute it and/or
-modify it under the terms of the GNU Lesser General Public
-License as published by the Free Software Foundation; either
-version 2.1 of the License, or (at your option) any later version.
-
-This library is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-Lesser General Public License for more details.
-
-You should have received a copy of the GNU Lesser General Public
-License along with this library; if not, write to the Free Software
-Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+Originally based on ElephantEye by Morning Yellow (LGPL-2.1+), with
+Pikafish-inspired search techniques (Pikafish is GPLv3).
 */
 
-#ifndef CCHESS_A3800
-  #include <stdio.h>
-#endif
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
 #include "../base/base2.h"
 #include "pregen.h"
 #include "position.h"
 #include "hash.h"
-#ifndef CCHESS_A3800
-  #include "ucci.h"
-#endif
+#include "ucci.h"
 #include "movesort.h"
 #include "search.h"
+#include "nnue.h"
 
-const int IID_DEPTH = 2;         // 内部迭代加深的深度
-const int SMP_DEPTH = 6;         // 并行搜索的深度
-const int UNCHANGED_DEPTH = 4;   // 未改变最佳着法的深度
+const int IID_DEPTH = 2;
+const int UNCHANGED_DEPTH = 4;
 
-const int DROPDOWN_VALUE = 20;   // 落后的分值
-const int RESIGN_VALUE = 300;    // 认输的分值
-const int DRAW_OFFER_VALUE = 40; // 提和的分值
+const int RESIGN_VALUE = 300;
+const int DRAW_OFFER_VALUE = 40;
 
 SearchStruct Search;
 
-// 搜索信息，是封装在模块内部的
 static struct {
-  int64_t llTime;                     // 计时器
-  bool bStop, bPonderStop;            // 中止信号和后台思考认为的中止信号
-  bool bPopPv, bPopCurrMove;          // 是否输出pv和currmove
-  int nPopDepth, vlPopValue;          // 输出的深度和分值
-  int nAllNodes, nMainNodes;          // 总结点数和主搜索树的结点数
-  int nUnchanged;                     // 未改变最佳着法的深度
-  uint16_t wmvPvLine[MAX_MOVE_NUM];   // 主要变例路线上的着法列表
-  uint16_t wmvKiller[LIMIT_DEPTH][2]; // 杀手着法表
-  MoveSortStruct MoveSort;            // 根结点的着法序列
+  int64_t llTime;
+  bool bStop, bPonderStop;
+  int nAllNodes, nMainNodes;
+  int nSelDepth;
+  uint16_t wmvPvLine[LIMIT_DEPTH + 2];
+  uint16_t wmvKiller[LIMIT_DEPTH][2];
+  MoveSortStruct MoveSort;
 } Search2;
 
-#ifndef CCHESS_A3800
+struct RootItem {
+  int mv;
+  int score;
+  int curScore;
+};
+
+static RootItem s_rootItems[MAX_GEN_MOVES];
+static int s_lmrTable[64][64];
+
+static void InitLmrTable(void) {
+  static bool bInit = false;
+  int d, m;
+  if (bInit) {
+    return;
+  }
+  for (d = 0; d < 64; d ++) {
+    for (m = 0; m < 64; m ++) {
+      if (d < 2 || m < 2) {
+        s_lmrTable[d][m] = 0;
+      } else {
+        s_lmrTable[d][m] = (int) (0.7 * log((double) d) * log((double) m));
+      }
+    }
+  }
+  bInit = true;
+}
 
 void BuildPos(PositionStruct &pos, const UcciCommStruct &UcciComm) {
   int i, mv;
@@ -67,15 +76,11 @@ void BuildPos(PositionStruct &pos, const UcciCommStruct &UcciComm) {
       break;
     }
     if (pos.LegalMove(mv) && pos.MakeMove(mv) && pos.LastMove().CptDrw > 0) {
-      // 始终让pos.nMoveNum反映没吃子的步数
       pos.SetIrrev();
     }
   }
 }
 
-#endif
-
-// 中断例程
 static bool Interrupt(void) {
   if (Search.bIdle) {
     Idle();
@@ -85,7 +90,7 @@ static bool Interrupt(void) {
       Search2.bStop = true;
       return true;
     }
-  } else if (Search.nGoMode == GO_MODE_TIMER) {
+  } else if (Search.nGoMode == GO_MODE_TIMER || Search.nGoMode == GO_MODE_MOVETIME) {
     if (!Search.bPonder && (int) (GetTime() - Search2.llTime) > Search.nMaxTimer) {
       Search2.bStop = true;
       return true;
@@ -95,19 +100,13 @@ static bool Interrupt(void) {
     return false;
   }
 
-#ifdef CCHESS_A3800
-  return false;
-#else
   UcciCommStruct UcciComm;
-  // 如果不是批处理模式，那么先调用UCCI解释程序，再判断是否中止
   switch (BusyLine(UcciComm, Search.bDebug)) {
   case UCCI_COMM_ISREADY:
-    // "isready"指令实际上没有意义
     printf("readyok\n");
     fflush(stdout);
     return false;
   case UCCI_COMM_PONDERHIT:
-    // "ponderhit"指令启动计时功能，如果"SearchMain()"例程认为已经搜索了足够的时间， 那么发出中止信号
     if (Search2.bPonderStop) {
       Search2.bStop = true;
       return true;
@@ -116,7 +115,6 @@ static bool Interrupt(void) {
       return false;
     }
   case UCCI_COMM_PONDERHIT_DRAW:
-    // "ponderhit draw"指令启动计时功能，并设置提和标志
     Search.bDraw = true;
     if (Search2.bPonderStop) {
       Search2.bStop = true;
@@ -126,79 +124,89 @@ static bool Interrupt(void) {
       return false;
     }
   case UCCI_COMM_STOP:
-    // "stop"指令发送中止信号
     Search2.bStop = true;
     return true;
   case UCCI_COMM_QUIT:
-    // "quit"指令发送退出信号
     Search.bQuit = Search2.bStop = true;
     return true;
   default:
     return false;
   }
-#endif
 }
 
-#ifndef CCHESS_A3800
+// Reconstruct a long, legal, non-repeating PV from the best root move and
+// transposition table moves (like Pikafish's root PV display).
+static int BuildHashPvLine(int mvFirst, uint16_t *outPv, int nMaxLen) {
+  PositionStruct posPv;
+  char szFen[256];
+  int n = 0, mv;
 
-// 输出主要变例
-static void PopPvLine(int nDepth = 0, int vl = 0) {
-  uint16_t *lpwmv;
-  uint32_t dwMoveStr;
-  // 如果尚未达到需要输出的深度，那么记录该深度和分值，以后再输出
-  if (nDepth > 0 && !Search2.bPopPv && !Search.bDebug) {
-    Search2.nPopDepth = nDepth;
-    Search2.vlPopValue = vl;
-    return;
+  if (mvFirst == 0) {
+    outPv[0] = 0;
+    return 0;
   }
-  // 输出时间和搜索结点数
-  printf("info time %d nodes %d\n", (int) (GetTime() - Search2.llTime), Search2.nAllNodes);
-  fflush(stdout);
-  if (nDepth == 0) {
-    // 如果是搜索结束后的输出，并且已经输出过，那么不必再输出
-    if (Search2.nPopDepth == 0) {
-      return;
+  Search.pos.ToFen(szFen);
+  posPv.FromFen(szFen);
+  posPv.PreEvaluate();
+  posPv.nDistance = 0;
+  while (n < nMaxLen && n < LIMIT_DEPTH) {
+    mv = (n == 0 ? mvFirst : ProbeHashMove(posPv));
+    if (mv == 0 || !posPv.LegalMove(mv)) {
+      break;
     }
-    // 获取以前没有输出的深度和分值
-    nDepth = Search2.nPopDepth;
-    vl = Search2.vlPopValue;
-  } else {
-    // 达到需要输出的深度，那么以后不必再输出
-    Search2.nPopDepth = Search2.vlPopValue = 0;
+    if (!posPv.MakeMove(mv)) {
+      break;
+    }
+    if (posPv.RepStatus() != 0) {
+      posPv.UndoMakeMove();
+      break;
+    }
+    outPv[n ++] = (uint16_t) mv;
   }
+  outPv[n] = 0;
+  return n;
+}
+
+// One info line per completed iterative-deepening depth, in Pikafish's format.
+static void PrintDepthInfo(int nDepth, int vl) {
+  uint16_t wmvPv[LIMIT_DEPTH + 2];
+  uint32_t dwMoveStr;
+  int i, nTimeMs, nNps;
+
+  BuildHashPvLine(Search2.wmvPvLine[0], wmvPv, MIN(64, 2 * nDepth + 2));
+  if (wmvPv[0] != 0) {
+    memcpy(Search2.wmvPvLine, wmvPv, sizeof(wmvPv));
+  }
+  nTimeMs = (int) (GetTime() - Search2.llTime);
+  nNps = nTimeMs > 0 ? (int) (Search2.nAllNodes * 1000LL / nTimeMs) : Search2.nAllNodes * 1000;
+
+  printf("info depth %d seldepth %d multipv 1 ", nDepth, MAX(nDepth, Search2.nSelDepth));
   if (Search.bUci) {
-    printf("info depth %d score cp %d pv", nDepth, vl);
+    printf("score cp %d", vl);
   } else {
-    printf("info depth %d score %d pv", nDepth, vl);
+    printf("score %d", vl);
   }
-  lpwmv = Search2.wmvPvLine;
-  while (*lpwmv != 0) {
-    dwMoveStr = MOVE_COORD(*lpwmv);
+  printf(" nodes %d nps %d hashfull %d time %d pv", Search2.nAllNodes, nNps, HashFull(), nTimeMs);
+  for (i = 0; wmvPv[i] != 0; i ++) {
+    dwMoveStr = MOVE_COORD(wmvPv[i]);
     printf(" %.4s", (const char *) &dwMoveStr);
-    lpwmv ++;
   }
   printf("\n");
   fflush(stdout);
 }
 
-#endif
-
-// 无害裁剪
 static int HarmlessPruning(const PositionStruct &pos, int vlBeta) {
   int vl, vlRep;
 
-  // 1. 杀棋步数裁剪；
   vl = pos.nDistance - MATE_VALUE;
   if (vl >= vlBeta) {
     return vl;
   }
 
-  // 2. 和棋裁剪；
   if (pos.IsDraw()) {
-    return 0; // 安全起见，这里不用"pos.DrawValue()";
+    return 0;
   }
 
-  // 3. 重复裁剪；
   vlRep = pos.RepStatus();
   if (vlRep > 0) {
     return pos.RepValue(vlRep);
@@ -207,73 +215,68 @@ static int HarmlessPruning(const PositionStruct &pos, int vlBeta) {
   return -MATE_VALUE;
 }
 
-// 调整型局面评价函数
 inline int Evaluate(const PositionStruct &pos, int vlAlpha, int vlBeta) {
-  int vl;
-  vl = pos.Evaluate(vlAlpha, vlBeta);
+  int vl = pos.Evaluate(vlAlpha, vlBeta);
   return vl == pos.DrawValue() ? vl - 1 : vl;
 }
 
-// 静态搜索例程
 static int SearchQuiesc(PositionStruct &pos, int vlAlpha, int vlBeta) {
-  int vlBest, vl, mv;
+  int vlBest = -MATE_VALUE, vl, mv;
   bool bInCheck;
-  MoveSortStruct MoveSort;  
-  // 静态搜索例程包括以下几个步骤：
-  Search2.nAllNodes ++;
+  MoveSortStruct MoveSort;
 
-  // 1. 无害裁剪；
+  Search2.nAllNodes ++;
+  if (pos.nDistance > Search2.nSelDepth) {
+    Search2.nSelDepth = pos.nDistance;
+  }
+  if ((Search2.nAllNodes & Search.nCountMask) == 0 && Interrupt()) {
+    return vlBest;
+  }
+
   vl = HarmlessPruning(pos, vlBeta);
   if (vl > -MATE_VALUE) {
     return vl;
   }
 
 #ifdef HASH_QUIESC
-  // 3. 置换裁剪；
-  vl = ProbeHashQ(pos, vlAlpha, vlBeta);
-  if (Search.bUseHash && vl > -MATE_VALUE) {
-    return vl;
+  if (Search.bUseHash) {
+    vl = ProbeHashQ(pos, vlAlpha, vlBeta);
+    if (vl > -MATE_VALUE) {
+      return vl;
+    }
   }
 #endif
 
-  // 4. 达到极限深度，直接返回评价值；
   if (pos.nDistance == LIMIT_DEPTH) {
     return Evaluate(pos, vlAlpha, vlBeta);
   }
-  __ASSERT(Search.pos.nDistance < LIMIT_DEPTH);
 
-  // 5. 初始化；
-  vlBest = -MATE_VALUE;
   bInCheck = (pos.LastMove().ChkChs > 0);
 
-  // 6. 对于被将军的局面，生成全部着法；
   if (bInCheck) {
     MoveSort.InitAll(pos);
   } else {
-
-    // 7. 对于未被将军的局面，在生成着法前首先尝试空着(空着启发)，即对局面作评价；
     vl = Evaluate(pos, vlAlpha, vlBeta);
-    __ASSERT_BOUND(1 - WIN_VALUE, vl, WIN_VALUE - 1);
-    __ASSERT(vl > vlBest);
     if (vl >= vlBeta) {
 #ifdef HASH_QUIESC
-      RecordHashQ(pos, vl, MATE_VALUE);
+      if (vl > -WIN_VALUE && vl < WIN_VALUE) {
+        RecordHashQ(pos, vl, MATE_VALUE);
+      }
 #endif
       return vl;
     }
     vlBest = vl;
     vlAlpha = MAX(vl, vlAlpha);
-
-    // 8. 对于未被将军的局面，生成并排序所有吃子着法(MVV(LVA)启发)；
     MoveSort.InitQuiesc(pos);
   }
 
-  // 9. 用Alpha-Beta算法搜索这些着法；
   while ((mv = MoveSort.NextQuiesc(bInCheck)) != 0) {
-    __ASSERT(bInCheck || pos.ucpcSquares[DST(mv)] > 0);
     if (pos.MakeMove(mv)) {
       vl = -SearchQuiesc(pos, -vlBeta, -vlAlpha);
       pos.UndoMakeMove();
+      if (Search2.bStop) {
+        return vlBest;
+      }
       if (vl > vlBest) {
         if (vl >= vlBeta) {
 #ifdef HASH_QUIESC
@@ -289,9 +292,7 @@ static int SearchQuiesc(PositionStruct &pos, int vlAlpha, int vlBeta) {
     }
   }
 
-  // 10. 返回分值。
   if (vlBest == -MATE_VALUE) {
-    __ASSERT(pos.IsMate());
     return pos.nDistance - MATE_VALUE;
   } else {
 #ifdef HASH_QUIESC
@@ -303,96 +304,119 @@ static int SearchQuiesc(PositionStruct &pos, int vlAlpha, int vlBeta) {
   }
 }
 
-const bool NO_NULL = true; // "SearchCut()"的参数，是否禁止空着裁剪
+const bool NO_NULL = true;
 
-// 零窗口完全搜索例程
 static int SearchCut(int vlBeta, int nDepth, bool bNoNull = false) {
-  int nNewDepth, vlBest, vl;
-  int mvHash, mv, mvEvade;
+  int nNewDepth, nSearchDepth, vlBest, vl;
+  int mvHash, mvBest, mv, mvEvade, nSearched, r;
+  bool bInCheck, bCap, bCheck;
   MoveSortStruct MoveSort;
-  // 完全搜索例程包括以下几个步骤：
 
-  // 1. 在叶子结点处调用静态搜索；
   if (nDepth <= 0) {
-    __ASSERT(nDepth >= -NULL_DEPTH);
     return SearchQuiesc(Search.pos, vlBeta - 1, vlBeta);
   }
   Search2.nAllNodes ++;
+  if (Search.pos.nDistance > Search2.nSelDepth) {
+    Search2.nSelDepth = Search.pos.nDistance;
+  }
 
-  // 2. 无害裁剪；
   vl = HarmlessPruning(Search.pos, vlBeta);
   if (vl > -MATE_VALUE) {
     return vl;
   }
 
-  // 3. 置换裁剪；
   vl = ProbeHash(Search.pos, vlBeta - 1, vlBeta, nDepth, bNoNull, mvHash);
   if (Search.bUseHash && vl > -MATE_VALUE) {
     return vl;
   }
 
-  // 4. 达到极限深度，直接返回评价值；
   if (Search.pos.nDistance == LIMIT_DEPTH) {
     return Evaluate(Search.pos, vlBeta - 1, vlBeta);
   }
-  __ASSERT(Search.pos.nDistance < LIMIT_DEPTH);
 
-  // 5. 中断调用；
   Search2.nMainNodes ++;
   vlBest = -MATE_VALUE;
-  if ((Search2.nMainNodes & Search.nCountMask) == 0 && Interrupt()) {
+  if ((Search2.nAllNodes & Search.nCountMask) == 0 && Interrupt()) {
     return vlBest;
   }
 
-  // 6. 尝试空着裁剪；
-  if (Search.bNullMove && !bNoNull && Search.pos.LastMove().ChkChs <= 0 && Search.pos.NullOkay()) {
+  bInCheck = (Search.pos.LastMove().ChkChs > 0);
+
+  // Reverse futility pruning (Pikafish static-eval pruning at shallow depth).
+  if (!bInCheck && !bNoNull && nDepth <= 4 && vlBeta > -WIN_VALUE && vlBeta < WIN_VALUE &&
+      Search.pos.NullOkay()) {
+    int vlStatic = Evaluate(Search.pos, vlBeta - 1, vlBeta);
+    if (vlStatic < WIN_VALUE && vlStatic - nDepth * 150 >= vlBeta) {
+      return vlStatic;
+    }
+  }
+
+  // Null move pruning with slightly larger reduction at deeper nodes.
+  if (Search.bNullMove && !bNoNull && !bInCheck && Search.pos.NullOkay()) {
+    int nNullReduction = (nDepth >= 6 ? NULL_DEPTH + 1 : NULL_DEPTH);
     Search.pos.NullMove();
-    vl = -SearchCut(1 - vlBeta, nDepth - NULL_DEPTH - 1, NO_NULL);
+    vl = -SearchCut(1 - vlBeta, nDepth - nNullReduction - 1, NO_NULL);
     Search.pos.UndoNullMove();
     if (Search2.bStop) {
       return vlBest;
     }
-
     if (vl >= vlBeta) {
       if (Search.pos.NullSafe()) {
-        // a. 如果空着裁剪不带检验，那么记录深度至少为(NULL_DEPTH + 1)；
         RecordHash(Search.pos, HASH_BETA, vl, MAX(nDepth, NULL_DEPTH + 1), 0);
         return vl;
-      } else if (SearchCut(vlBeta, nDepth - NULL_DEPTH, NO_NULL) >= vlBeta) {
-        // b. 如果空着裁剪带检验，那么记录深度至少为(NULL_DEPTH)；
-        RecordHash(Search.pos, HASH_BETA, vl, MAX(nDepth, NULL_DEPTH), 0);
+      } else if (SearchCut(vlBeta, nDepth - nNullReduction, NO_NULL) >= vlBeta) {
+        if (!Search2.bStop) {
+          RecordHash(Search.pos, HASH_BETA, vl, MAX(nDepth, NULL_DEPTH), 0);
+        }
         return vl;
+      }
+      if (Search2.bStop) {
+        return vlBest;
       }
     }
   }
 
-  // 7. 初始化；
-  if (Search.pos.LastMove().ChkChs > 0) {
-    // 如果是将军局面，那么生成所有应将着法；
+  if (bInCheck) {
     mvEvade = MoveSort.InitEvade(Search.pos, mvHash, Search2.wmvKiller[Search.pos.nDistance]);
   } else {
-    // 如果不是将军局面，那么使用正常的着法列表。
     MoveSort.InitFull(Search.pos, mvHash, Search2.wmvKiller[Search.pos.nDistance]);
     mvEvade = 0;
   }
 
-  // 8. 按照"MoveSortStruct::NextFull()"例程的着法顺序逐一搜索；
+  mvBest = 0;
+  nSearched = 0;
   while ((mv = MoveSort.NextFull(Search.pos)) != 0) {
+    bCap = (Search.pos.ucpcSquares[DST(mv)] != 0);
     if (Search.pos.MakeMove(mv)) {
+      nSearched ++;
+      bCheck = (Search.pos.LastMove().ChkChs > 0);
+      nNewDepth = (mvEvade != 0 ? nDepth : nDepth - 1);
 
-      // 9. 尝试选择性延伸；
-      nNewDepth = (Search.pos.LastMove().ChkChs > 0 || mvEvade != 0 ? nDepth : nDepth - 1);
+      // Late Move Reductions on quiet moves ordered later (Pikafish LMR).
+      nSearchDepth = nNewDepth;
+      if (!bCap && !bCheck && mvEvade == 0 && mv != mvHash && nDepth >= 3 && nSearched > 3) {
+        r = s_lmrTable[MIN(nNewDepth, 63)][MIN(nSearched, 63)];
+        if (r > 0 && nNewDepth - r >= 1) {
+          nSearchDepth = nNewDepth - r;
+        }
+      }
 
-      // 10. 零窗口搜索；
-      vl = -SearchCut(1 - vlBeta, nNewDepth);
+      if (nSearchDepth < nNewDepth) {
+        vl = -SearchCut(1 - vlBeta, nSearchDepth);
+        if (!Search2.bStop && vl >= vlBeta) {
+          vl = -SearchCut(1 - vlBeta, nNewDepth);
+        }
+      } else {
+        vl = -SearchCut(1 - vlBeta, nNewDepth);
+      }
       Search.pos.UndoMakeMove();
       if (Search2.bStop) {
         return vlBest;
       }
 
-      // 11. 截断判定；
       if (vl > vlBest) {
         vlBest = vl;
+        mvBest = mv;
         if (vl >= vlBeta) {
           RecordHash(Search.pos, HASH_BETA, vlBest, nDepth, mv);
           if (!MoveSort.GoodCap(Search.pos, mv)) {
@@ -404,17 +428,14 @@ static int SearchCut(int vlBeta, int nDepth, bool bNoNull = false) {
     }
   }
 
-  // 12. 不截断措施。
   if (vlBest == -MATE_VALUE) {
-    __ASSERT(Search.pos.IsMate());
     return Search.pos.nDistance - MATE_VALUE;
   } else {
-    RecordHash(Search.pos, HASH_ALPHA, vlBest, nDepth, mvEvade);
+    RecordHash(Search.pos, HASH_ALPHA, vlBest, nDepth, mvBest);
     return vlBest;
   }
 }
 
-// 连接主要变例
 static void AppendPvLine(uint16_t *lpwmvDst, uint16_t mv, const uint16_t *lpwmvSrc) {
   *lpwmvDst = mv;
   lpwmvDst ++;
@@ -426,61 +447,45 @@ static void AppendPvLine(uint16_t *lpwmvDst, uint16_t mv, const uint16_t *lpwmvS
   *lpwmvDst = 0;
 }
 
-/* 主要变例完全搜索例程，和零窗口完全搜索的区别有以下几点：
- *
- * 1. 启用内部迭代加深启发；
- * 2. 不使用有负面影响的裁剪；
- * 3. Alpha-Beta边界判定复杂；
- * 4. PV结点要获取主要变例；
- * 5. 考虑PV结点处理最佳着法的情况。
- */
 static int SearchPV(int vlAlpha, int vlBeta, int nDepth, uint16_t *lpwmvPvLine) {
-  int nNewDepth, nHashFlag, vlBest, vl;
-  int mvBest, mvHash, mv, mvEvade;
+  int nNewDepth, nSearchDepth, nHashFlag, vlBest, vl;
+  int mvBest, mvHash, mv, mvEvade, nSearched, r;
+  bool bCap, bCheck;
   MoveSortStruct MoveSort;
-  uint16_t wmvPvLine[LIMIT_DEPTH];
-  // 完全搜索例程包括以下几个步骤：
+  uint16_t wmvPvLine[LIMIT_DEPTH + 2];
 
-  // 1. 在叶子结点处调用静态搜索；
   *lpwmvPvLine = 0;
   if (nDepth <= 0) {
-    __ASSERT(nDepth >= -NULL_DEPTH);
     return SearchQuiesc(Search.pos, vlAlpha, vlBeta);
   }
   Search2.nAllNodes ++;
+  if (Search.pos.nDistance > Search2.nSelDepth) {
+    Search2.nSelDepth = Search.pos.nDistance;
+  }
 
-  // 2. 无害裁剪；
   vl = HarmlessPruning(Search.pos, vlBeta);
   if (vl > -MATE_VALUE) {
     return vl;
   }
 
-  // 3. 置换裁剪；
   vl = ProbeHash(Search.pos, vlAlpha, vlBeta, nDepth, NO_NULL, mvHash);
   if (Search.bUseHash && vl > -MATE_VALUE) {
-    // 由于PV结点不适用置换裁剪，所以不会发生PV路线中断的情况
     return vl;
   }
 
-  // 4. 达到极限深度，直接返回评价值；
-  __ASSERT(Search.pos.nDistance > 0);
   if (Search.pos.nDistance == LIMIT_DEPTH) {
     return Evaluate(Search.pos, vlAlpha, vlBeta);
   }
-  __ASSERT(Search.pos.nDistance < LIMIT_DEPTH);
 
-  // 5. 中断调用；
   Search2.nMainNodes ++;
   vlBest = -MATE_VALUE;
-  if ((Search2.nMainNodes & Search.nCountMask) == 0 && Interrupt()) {
+  if ((Search2.nAllNodes & Search.nCountMask) == 0 && Interrupt()) {
     return vlBest;
   }
 
-  // 6. 内部迭代加深启发；
   if (nDepth > IID_DEPTH && mvHash == 0) {
-    __ASSERT(nDepth / 2 <= nDepth - IID_DEPTH);
     vl = SearchPV(vlAlpha, vlBeta, nDepth / 2, wmvPvLine);
-    if (vl <= vlAlpha) {
+    if (!Search2.bStop && vl <= vlAlpha) {
       vl = SearchPV(-MATE_VALUE, vlBeta, nDepth / 2, wmvPvLine);
     }
     if (Search2.bStop) {
@@ -489,31 +494,38 @@ static int SearchPV(int vlAlpha, int vlBeta, int nDepth, uint16_t *lpwmvPvLine) 
     mvHash = wmvPvLine[0];
   }
 
-  // 7. 初始化；
   mvBest = 0;
   nHashFlag = HASH_ALPHA;
   if (Search.pos.LastMove().ChkChs > 0) {
-    // 如果是将军局面，那么生成所有应将着法；
     mvEvade = MoveSort.InitEvade(Search.pos, mvHash, Search2.wmvKiller[Search.pos.nDistance]);
   } else {
-    // 如果不是将军局面，那么使用正常的着法列表。
     MoveSort.InitFull(Search.pos, mvHash, Search2.wmvKiller[Search.pos.nDistance]);
     mvEvade = 0;
   }
 
-  // 8. 按照"MoveSortStruct::NextFull()"例程的着法顺序逐一搜索；
+  nSearched = 0;
   while ((mv = MoveSort.NextFull(Search.pos)) != 0) {
+    bCap = (Search.pos.ucpcSquares[DST(mv)] != 0);
     if (Search.pos.MakeMove(mv)) {
+      nSearched ++;
+      bCheck = (Search.pos.LastMove().ChkChs > 0);
+      nNewDepth = (mvEvade != 0 ? nDepth : nDepth - 1);
 
-      // 9. 尝试选择性延伸；
-      nNewDepth = (Search.pos.LastMove().ChkChs > 0 || mvEvade != 0 ? nDepth : nDepth - 1);
-
-      // 10. 主要变例搜索；
-      if (vlBest == -MATE_VALUE) {
+      if (nSearched == 1) {
         vl = -SearchPV(-vlBeta, -vlAlpha, nNewDepth, wmvPvLine);
       } else {
-        vl = -SearchCut(-vlAlpha, nNewDepth);
-        if (vl > vlAlpha && vl < vlBeta) {
+        nSearchDepth = nNewDepth;
+        if (!bCap && !bCheck && mvEvade == 0 && mv != mvHash && nDepth >= 4 && nSearched > 5) {
+          r = s_lmrTable[MIN(nNewDepth, 63)][MIN(nSearched, 63)];
+          if (r > 0 && nNewDepth - r >= 1) {
+            nSearchDepth = nNewDepth - r;
+          }
+        }
+        vl = -SearchCut(-vlAlpha, nSearchDepth);
+        if (!Search2.bStop && vl > vlAlpha && nSearchDepth < nNewDepth) {
+          vl = -SearchCut(-vlAlpha, nNewDepth);
+        }
+        if (!Search2.bStop && vl > vlAlpha && vl < vlBeta) {
           vl = -SearchPV(-vlBeta, -vlAlpha, nNewDepth, wmvPvLine);
         }
       }
@@ -522,7 +534,6 @@ static int SearchPV(int vlAlpha, int vlBeta, int nDepth, uint16_t *lpwmvPvLine) 
         return vlBest;
       }
 
-      // 11. Alpha-Beta边界判定；
       if (vl > vlBest) {
         vlBest = vl;
         if (vl >= vlBeta) {
@@ -540,12 +551,10 @@ static int SearchPV(int vlAlpha, int vlBeta, int nDepth, uint16_t *lpwmvPvLine) 
     }
   }
 
-  // 12. 更新置换表、历史表和杀手着法表。
   if (vlBest == -MATE_VALUE) {
-    __ASSERT(Search.pos.IsMate());
     return Search.pos.nDistance - MATE_VALUE;
   } else {
-    RecordHash(Search.pos, nHashFlag, vlBest, nDepth, mvEvade == 0 ? mvBest : mvEvade);
+    RecordHash(Search.pos, nHashFlag, vlBest, nDepth, mvBest != 0 ? mvBest : mvEvade);
     if (mvBest != 0 && !MoveSort.GoodCap(Search.pos, mvBest)) {
       SetBestMove(mvBest, nDepth, Search2.wmvKiller[Search.pos.nDistance]);
     }
@@ -553,94 +562,70 @@ static int SearchPV(int vlAlpha, int vlBeta, int nDepth, uint16_t *lpwmvPvLine) 
   }
 }
 
-/* 根结点搜索例程，和完全搜索的区别有以下几点：
- *
- * 1. 省略无害裁剪(也不获取置换表着法)；
- * 2. 不使用空着裁剪；
- * 3. 选择性延伸只使用将军延伸；
- * 4. 过滤掉禁止着法；
- * 5. 搜索到最佳着法时要做很多处理(包括记录主要变例、结点排序等)；
- * 6. 不更新历史表和杀手着法表。
- */
-static int SearchRoot(int nDepth) {
-  int nNewDepth, vlBest, vl, mv, nCurrMove;
-#ifndef CCHESS_A3800
-  uint32_t dwMoveStr;
-#endif
-  uint16_t wmvPvLine[LIMIT_DEPTH];
-  // 根结点搜索例程包括以下几个步骤：
+static int SearchRoot(int nDepth, RootItem *items, int nCount) {
+  int nNewDepth, nSearchDepth, vlBest, vl, mv, rIdx, r;
+  bool bCap, bCheck;
+  uint16_t wmvPvLine[LIMIT_DEPTH + 2];
 
-  // 1. 初始化
   vlBest = -MATE_VALUE;
-  Search2.MoveSort.ResetRoot();
+  for (rIdx = 0; rIdx < nCount; rIdx ++) {
+    mv = items[rIdx].mv;
+    bCap = (Search.pos.ucpcSquares[DST(mv)] != 0);
+    if (!Search.pos.MakeMove(mv)) {
+      items[rIdx].curScore = -MATE_VALUE + 1;
+      continue;
+    }
+    bCheck = (Search.pos.LastMove().ChkChs > 0);
+    nNewDepth = nDepth - 1;
 
-  // 2. 逐一搜索每个着法(要过滤禁止着法)
-  nCurrMove = 0;
-  while ((mv = Search2.MoveSort.NextRoot()) != 0) {
-    if (Search.pos.MakeMove(mv)) {
-#ifndef CCHESS_A3800
-      if (Search2.bPopCurrMove || Search.bDebug) {
-        dwMoveStr = MOVE_COORD(mv);
-        nCurrMove ++;
-        printf("info currmove %.4s currmovenumber %d\n", (const char *) &dwMoveStr, nCurrMove);
-        fflush(stdout);
+    if (rIdx == 0) {
+      vl = -SearchPV(-MATE_VALUE, MATE_VALUE, nNewDepth, wmvPvLine);
+    } else {
+      nSearchDepth = nNewDepth;
+      if (rIdx >= 4 && !bCap && !bCheck && nDepth >= 4) {
+        r = s_lmrTable[MIN(nNewDepth, 63)][MIN(rIdx + 1, 63)];
+        if (r > 0 && nNewDepth - r >= 1) {
+          nSearchDepth = nNewDepth - r;
+        }
       }
-#endif
-
-      // 3. 尝试选择性延伸(只考虑将军延伸)
-      nNewDepth = (Search.pos.LastMove().ChkChs > 0 ? nDepth : nDepth - 1);
-
-      // 4. 主要变例搜索
-      if (vlBest == -MATE_VALUE) {
-        vl = -SearchPV(-MATE_VALUE, MATE_VALUE, nNewDepth, wmvPvLine);
-        __ASSERT(vl > vlBest);
+      if (nSearchDepth < nNewDepth) {
+        vl = -SearchCut(-vlBest, nSearchDepth);
+        if (!Search2.bStop && vl > vlBest) {
+          vl = -SearchCut(-vlBest, nNewDepth);
+        }
       } else {
         vl = -SearchCut(-vlBest, nNewDepth);
-        if (vl > vlBest) { // 这里不需要" && vl < MATE_VALUE"了
-          vl = -SearchPV(-MATE_VALUE, -vlBest, nNewDepth, wmvPvLine);
-        }
       }
-      Search.pos.UndoMakeMove();
-      if (Search2.bStop) {
-        return vlBest;
+      if (!Search2.bStop && vl > vlBest) {
+        vl = -SearchPV(-MATE_VALUE, -vlBest, nNewDepth, wmvPvLine);
       }
+    }
+    Search.pos.UndoMakeMove();
+    if (Search2.bStop) {
+      return vlBest;
+    }
 
-      // 5. Alpha-Beta边界判定("vlBest"代替了"SearchPV()"中的"vlAlpha")
-      if (vl > vlBest) {
-
-        // 6. 如果搜索到第一着法，那么"未改变最佳着法"的计数器加1，否则清零
-        Search2.nUnchanged = (vlBest == -MATE_VALUE ? Search2.nUnchanged + 1 : 0);
-        vlBest = vl;
-
-        // 7. 搜索到最佳着法时记录主要变例
-        AppendPvLine(Search2.wmvPvLine, mv, wmvPvLine);
-#ifndef CCHESS_A3800
-        PopPvLine(nDepth, vl);
-#endif
-
-        // 8. 如果要考虑随机性，则Alpha值要作随机浮动，但已搜索到杀棋时不作随机浮动
-        if (vlBest > -WIN_VALUE && vlBest < WIN_VALUE) {
-          vlBest += (Search.rc4Random.NextLong() & Search.nRandomMask) -
-              (Search.rc4Random.NextLong() & Search.nRandomMask);
-          vlBest = (vlBest == Search.pos.DrawValue() ? vlBest - 1 : vlBest);
-        }
-
-        // 9. 更新根结点着法列表
-        Search2.MoveSort.UpdateRoot(mv);
+    items[rIdx].curScore = vl;
+    if (vl > vlBest) {
+      vlBest = vl;
+      AppendPvLine(Search2.wmvPvLine, mv, wmvPvLine);
+      if (Search.nRandomMask != 0 && vlBest > -WIN_VALUE && vlBest < WIN_VALUE) {
+        vlBest += (Search.rc4Random.NextLong() & Search.nRandomMask) -
+            (Search.rc4Random.NextLong() & Search.nRandomMask);
+        vlBest = (vlBest == Search.pos.DrawValue() ? vlBest - 1 : vlBest);
       }
     }
   }
   return vlBest;
 }
 
-// 唯一着法检验是ElephantEye在搜索上的一大特色，用来判断用以某种深度进行的搜索是否找到了唯一着法。
-// 其原理是把找到的最佳着法设成禁止着法，然后以(-WIN_VALUE, 1 - WIN_VALUE)的窗口重新搜索，
-// 如果低出边界则说明其他着法都将被杀。
-static bool SearchUnique(int vlBeta, int nDepth) {
-  int vl, mv;
-  Search2.MoveSort.ResetRoot(ROOT_UNIQUE);
-  // 跳过第一个着法
-  while ((mv = Search2.MoveSort.NextRoot()) != 0) {
+static bool SearchUnique(int vlBeta, int nDepth, int mvBest) {
+  int i, vl, mv;
+  for (i = 0; i < Search2.MoveSort.nMoveNum; i ++) {
+    mv = Search2.MoveSort.mvs[i].wmv;
+    if (mv == 0 || mv == mvBest) {
+      continue;
+    }
     if (Search.pos.MakeMove(mv)) {
       vl = -SearchCut(1 - vlBeta, Search.pos.LastMove().ChkChs > 0 ? nDepth : nDepth - 1);
       Search.pos.UndoMakeMove();
@@ -652,52 +637,77 @@ static bool SearchUnique(int vlBeta, int nDepth) {
   return true;
 }
 
-// 主搜索例程
-void SearchMain(int nDepth) {
-  int i, vl, vlLast, nDraw;
-  int nCurrTimer, nLimitTimer, nLimitNodes;
-  bool bUnique;
-#ifndef CCHESS_A3800
-  uint32_t dwMoveStr;
-#endif
-  // 主搜索例程包括以下几个步骤：
+static void SortRootItems(int nCount) {
+  int i, j;
+  RootItem tmp;
+  for (i = 1; i < nCount; i ++) {
+    tmp = s_rootItems[i];
+    j = i - 1;
+    while (j >= 0 && s_rootItems[j].score < tmp.score) {
+      s_rootItems[j + 1] = s_rootItems[j];
+      j --;
+    }
+    s_rootItems[j + 1] = tmp;
+  }
+}
 
-  // 1. 遇到和棋则直接返回
+static void RootFenBuilder(void *ctx, char *buf, int n) {
+  PositionStruct *p = static_cast<PositionStruct *>(ctx);
+  char szF[256];
+  p->ToFen(szF);
+  snprintf(buf, n, "%s - - %d 1", szF, MIN(120, MAX(0, -p->LastMove().CptDrw)));
+}
+
+void SearchMain(int nDepth) {
+  int i, r, vl, vlLast, nDraw;
+  int nCurrTimer, nLimitTimer, nLimitNodes, nCompletedDepth;
+  int mvBest, nRootCount;
+  bool bUnique;
+  uint16_t wmvSavedPv[LIMIT_DEPTH + 2];
+  uint32_t dwMoveStr;
+
   if (Search.pos.IsDraw() || Search.pos.RepStatus(3) > 0) {
-#ifndef CCHESS_A3800
     printf("nobestmove\n");
     fflush(stdout);
-#endif
-    return;    
+    return;
   }
 
+  Search2.MoveSort.InitRoot(Search.pos, Search.nBanMoves, Search.wmvBanList);
+  nRootCount = MIN(Search2.MoveSort.nMoveNum, MAX_GEN_MOVES);
+  if (nRootCount <= 0) {
+    printf("nobestmove\n");
+    fflush(stdout);
+    return;
+  }
+  for (r = 0; r < nRootCount; r ++) {
+    s_rootItems[r].mv = Search2.MoveSort.mvs[r].wmv;
+    s_rootItems[r].score = 0;
+    s_rootItems[r].curScore = 0;
+  }
 
-  // 3. 如果深度为零则返回静态搜索值
+  Search2.bStop = Search2.bPonderStop = false;
+  Search2.nAllNodes = Search2.nMainNodes = Search2.nSelDepth = 0;
+  Search2.wmvPvLine[0] = 0;
+  Search2.llTime = GetTime();
+
+  InitLmrTable();
+  NNUEBeginSearch(Search.pos.nMoveNum, RootFenBuilder, &Search.pos);
+
   if (nDepth == 0) {
-#ifndef CCHESS_A3800
     printf("info depth 0 score %d\n", SearchQuiesc(Search.pos, -MATE_VALUE, MATE_VALUE));
     fflush(stdout);
     printf("nobestmove\n");
     fflush(stdout);
-#endif
     return;
   }
 
-  // 4. 生成根结点的每个着法
-  Search2.MoveSort.InitRoot(Search.pos, Search.nBanMoves, Search.wmvBanList);
-
-  // 5. 初始化时间和计数器
-  Search2.bStop = Search2.bPonderStop = Search2.bPopPv = Search2.bPopCurrMove = false;
-  Search2.nPopDepth = Search2.vlPopValue = 0;
-  Search2.nAllNodes = Search2.nMainNodes = Search2.nUnchanged = 0;
-  Search2.wmvPvLine[0] = 0;
   ClearKiller(Search2.wmvKiller);
   ClearHistory();
-  ClearHash();
-  // 由于 ClearHash() 需要消耗一定时间，所以计时从这以后开始比较合理
+  AgeHash();
+
   Search2.llTime = GetTime();
   vlLast = 0;
-  // 如果走了10回合无用着法，那么允许主动提和，以后每隔8回合提和一次
+  nCompletedDepth = 0;
   nDraw = -Search.pos.LastMove().CptDrw;
   if (nDraw > 5 && ((nDraw - 4) / 2) % 8 == 0) {
     Search.bDraw = true;
@@ -705,86 +715,89 @@ void SearchMain(int nDepth) {
   bUnique = false;
   nCurrTimer = 0;
 
-  // 6. 做迭代加深搜索
   for (i = 1; i <= nDepth; i ++) {
-    // 需要输出主要变例时，第一个"info depth n"是不输出的
-#ifndef CCHESS_A3800
-    if (Search2.bPopPv || Search.bDebug) {
-      printf("info depth %d\n", i);
-      fflush(stdout);
+    if (!Search.bPonder && Search.nGoMode == GO_MODE_MOVETIME &&
+        (int) (GetTime() - Search2.llTime) >= Search.nMaxTimer) {
+      break;
     }
 
-    // 7. 根据搜索的时间决定，是否需要输出主要变例和当前思考的着法
-    Search2.bPopPv = (nCurrTimer > 300);
-    Search2.bPopCurrMove = (nCurrTimer > 3000);
-#endif
+    SortRootItems(nRootCount);
+    memcpy(wmvSavedPv, Search2.wmvPvLine, sizeof(wmvSavedPv));
+    Search2.wmvPvLine[0] = 0;
+    Search2.nSelDepth = 0;
 
-    // 8. 搜索根结点
-    vl = SearchRoot(i);
+    vl = SearchRoot(i, s_rootItems, nRootCount);
     if (Search2.bStop) {
-      if (vl > -MATE_VALUE) {
-        vlLast = vl; // 跳出后，vlLast会用来判断认输或投降，所以需要给定最近一个值
+      if (nCompletedDepth > 0) {
+        memcpy(Search2.wmvPvLine, wmvSavedPv, sizeof(wmvSavedPv));
+      } else if (Search2.wmvPvLine[0] == 0) {
+        Search2.wmvPvLine[0] = (uint16_t) s_rootItems[0].mv;
+        Search2.wmvPvLine[1] = 0;
       }
-      break; // 没有跳出，则"vl"是可靠值
+      break;
     }
+
+    nCompletedDepth = i;
+    vlLast = vl;
+    for (r = 0; r < nRootCount; r ++) {
+      s_rootItems[r].score = s_rootItems[r].curScore;
+    }
+    PrintDepthInfo(i, vl);
 
     nCurrTimer = (int) (GetTime() - Search2.llTime);
-    // 9. 如果搜索时间超过适当时限，则终止搜索
     if (Search.nGoMode == GO_MODE_TIMER) {
-      // a. 如果没有使用空着裁剪，那么适当时限减半(因为分枝因子加倍了)
       nLimitTimer = (Search.bNullMove ? Search.nProperTimer : Search.nProperTimer / 2);
-      // b. 如果当前搜索值没有落后前一层很多，那么适当时限减半
-      nLimitTimer = (vl + DROPDOWN_VALUE >= vlLast ? nLimitTimer / 2 : nLimitTimer);
-      // c. 如果最佳着法连续多层没有变化，那么适当时限减半
-      nLimitTimer = (Search2.nUnchanged >= UNCHANGED_DEPTH ? nLimitTimer / 2 : nLimitTimer);
       if (nCurrTimer > nLimitTimer) {
         if (Search.bPonder) {
-          Search2.bPonderStop = true; // 如果处于后台思考模式，那么只是在后台思考命中后立即中止搜索。
+          Search2.bPonderStop = true;
         } else {
-          vlLast = vl;
-          break; // 不管是否跳出，"vlLast"都已更新
+          break;
         }
       }
     } else if (Search.nGoMode == GO_MODE_NODES) {
-      // nLimitNodes的计算方法与nLimitTimer是一样的
       nLimitNodes = (Search.bNullMove ? Search.nNodes : Search.nNodes / 2);
-      nLimitNodes = (vl + DROPDOWN_VALUE >= vlLast ? nLimitNodes / 2 : nLimitNodes);
-      nLimitNodes = (Search2.nUnchanged >= UNCHANGED_DEPTH ? nLimitNodes / 2 : nLimitNodes);
-      // GO_MODE_NODES下是不延长后台思考时间的
       if (Search2.nAllNodes > nLimitNodes) {
-        vlLast = vl;
         break;
       }
     }
-    vlLast = vl;
 
-    // 10. 搜索到杀棋则终止搜索
     if (vlLast > WIN_VALUE || vlLast < -WIN_VALUE) {
       break;
     }
 
-    // 11. 是唯一着法，则终止搜索
-    if (SearchUnique(1 - WIN_VALUE, i)) {
+    if (vlLast < -WIN_VALUE && SearchUnique(1 - WIN_VALUE, i, Search2.wmvPvLine[0])) {
       bUnique = true;
       break;
     }
   }
 
-#ifdef CCHESS_A3800
-  Search.mvResult = Search2.wmvPvLine[0];
-#else
-  // 12. 输出最佳着法及其最佳应对(作为后台思考的猜测着法)
-  if (Search2.wmvPvLine[0] != 0) {
-    PopPvLine();
-    dwMoveStr = MOVE_COORD(Search2.wmvPvLine[0]);
+  mvBest = Search2.wmvPvLine[0];
+  if (mvBest == 0) {
+    for (r = 0; r < nRootCount; r ++) {
+      mvBest = s_rootItems[r].mv;
+      if (Search.pos.LegalMove(mvBest)) {
+        break;
+      }
+    }
+  }
+
+  {
+    uint16_t wmvFinalPv[LIMIT_DEPTH + 2];
+    BuildHashPvLine(mvBest, wmvFinalPv, 64);
+    if (wmvFinalPv[0] != 0) {
+      memcpy(Search2.wmvPvLine, wmvFinalPv, sizeof(wmvFinalPv));
+      mvBest = wmvFinalPv[0];
+    }
+  }
+
+  if (mvBest != 0) {
+    dwMoveStr = MOVE_COORD(mvBest);
     printf("bestmove %.4s", (const char *) &dwMoveStr);
     if (Search2.wmvPvLine[1] != 0) {
       dwMoveStr = MOVE_COORD(Search2.wmvPvLine[1]);
       printf(" ponder %.4s", (const char *) &dwMoveStr);
     }
-
-    // 13. 判断是否认输或提和，但是经过唯一着法检验的不适合认输或提和(因为搜索深度不够)
-    if (!bUnique) {
+    if (!Search.bUci && !bUnique && nCompletedDepth > 0) {
       if (vlLast > -WIN_VALUE && vlLast < -RESIGN_VALUE) {
         printf(" resign");
       } else if (Search.bDraw && !Search.pos.NullSafe() && vlLast < DRAW_OFFER_VALUE * 2) {
@@ -796,5 +809,4 @@ void SearchMain(int nDepth) {
   }
   printf("\n");
   fflush(stdout);
-#endif
 }

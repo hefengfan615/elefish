@@ -66,10 +66,12 @@ var WasmEngine = (function() {
       var pv = pvCoordsToMoves(pendingSearch.fen, raw.pv || []);
       var info = {
         depth: raw.depth || 0,
+        seldepth: raw.seldepth || raw.depth || 0,
         score: raw.score || 0,
         nodes: raw.nodes || 0,
         millis: raw.millis || 0,
-        nps: raw.millis > 0 ? Math.round(raw.nodes * 1000 / raw.millis) : 0,
+        nps: raw.nps || (raw.millis > 0 ? Math.round(raw.nodes * 1000 / raw.millis) : 0),
+        hashfull: raw.hashfull || 0,
         move: pv.length ? pv[0] : 0,
         pv: pv
       };

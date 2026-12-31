@@ -33,7 +33,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
 bool InputEof(void);
 #include "nnue.h"
 
-const int INTERRUPT_COUNT = 4096; // 搜索若干结点后调用中断
+const int INTERRUPT_COUNT = 2048; // 搜索若干结点后调用中断
 
 inline void PrintLn(const char *sz) {
   printf("%s\n", sz);
@@ -105,6 +105,9 @@ int main(void) {
     switch (IdleLine(UcciComm, Search.bDebug)) {
     case UCCI_COMM_ISREADY:
       PrintLn("readyok");
+      break;
+    case UCCI_COMM_NEWGAME:
+      ClearHash();
       break;
     case UCCI_COMM_STOP:
       PrintLn("nobestmove");
@@ -266,9 +269,9 @@ void elefish_go(int nDepth, int nMillis) {
   Search.bPonder = false;
   Search.bDraw = false;
   if (nMillis > 0) {
-    Search.nGoMode = GO_MODE_TIMER;
+    Search.nGoMode = GO_MODE_MOVETIME;
     Search.nProperTimer = MAX(1, nMillis);
-    Search.nMaxTimer = MAX(1, nMillis);
+    Search.nMaxTimer = MAX(10, nMillis);
     SearchMain(UCCI_MAX_DEPTH);
   } else {
     Search.nGoMode = GO_MODE_INFINITY;
