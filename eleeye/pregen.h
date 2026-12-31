@@ -229,7 +229,6 @@ extern struct PreGenStruct {
 // 局面预评价结构
 extern struct PreEvalStruct {
   bool bPromotion;
-  int vlAdvanced;
   uint8_t ucvlWhitePieces[7][256];
   uint8_t ucvlBlackPieces[7][256];
 } PreEval;

@@ -37,7 +37,9 @@ inline void StartThread(void *ThreadEntry(void *), void *lpParameter) {
 #else
 
 inline void Idle(void) {
+#ifndef __EMSCRIPTEN__
   usleep(1000);
+#endif
 }
 
 const int PATH_SEPARATOR = '/';
@@ -47,7 +49,11 @@ inline bool AbsolutePath(const char *sz) {
 }
 
 inline void GetSelfExe(char *szDst) {
+#ifdef __EMSCRIPTEN__
+  szDst[0] = '\0';
+#else
   readlink("/proc/self/exe", szDst, PATH_MAX_CHAR);
+#endif
 }
 
 inline void StartThread(void *ThreadEntry(void *), void *lpParameter) {

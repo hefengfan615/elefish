@@ -41,15 +41,14 @@ struct SearchStruct {
   PositionStruct pos;                // 有待搜索的局面
   bool bQuit, bPonder, bDraw, bUci;        // 是否收到退出指令、后台思考模式和提和模式
   bool bBatch, bDebug;               // 是否批处理模式和调试模式
-  bool bUseHash, bUseBook;           // 是否使用置换表裁剪和开局库
-  bool bNullMove, bKnowledge;        // 是否空着裁剪和使用局面评价知识
+  bool bUseHash;           // 是否使用置换表裁剪和开局库
+  bool bNullMove;        // 是否空着裁剪和使用局面评价知识
   bool bIdle;                        // 是否空闲
   RC4Struct rc4Random;               // 随机数
   int nGoMode, nNodes, nCountMask;   // 搜索模式、结点数和
   int nProperTimer, nMaxTimer;       // 计划使用时间
   int nRandomMask, nBanMoves;        // 随机性屏蔽位和禁着数
   uint16_t wmvBanList[MAX_MOVE_NUM]; // 禁着列表
-  char szBookFile[1024];             // 开局库
 #ifdef CCHESS_A3800
   int mvResult;                      // 返回着法
 #endif
@@ -61,9 +60,6 @@ extern SearchStruct Search;
 
 // UCCI局面构造过程
 void BuildPos(PositionStruct &pos, const UcciCommStruct &UcciComm);
-
-// UCCI支持 - 输出叶子结点的局面信息
-void PopLeaf(PositionStruct &pos);
 
 #endif
 

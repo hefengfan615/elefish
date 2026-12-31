@@ -1,0 +1,66 @@
+name: Build WASM Engine
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'eleeye/**'
+      - 'base/**'
+      - '.github/workflows/build-wasm.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Build WASM engine
+        run: |
+          chmod +x eleeye/makefile_wasm.sh
+          eleeye/makefile_wasm.sh ../wasm
+
+      - name: Copy NNUE network separately
+        run: |
+          cp eleeye/pikafish.nnue wasm/pikafish.nnue
+
+      - name: Test wasm engine (go depth 10)
+        run: |
+          cd wasm
+          cat > /tmp/elefish_test.in <<'EOF'
+          ucci
+          isready
+          position startpos
+          go depth 10
+          quit
+          EOF
+          timeout 900 node ./elefish.js < /tmp/elefish_test.in > /tmp/elefish_test.out 2>&1 || {
+            cat /tmp/elefish_test.out
+            exit 1
+          }
+          cat /tmp/elefish_test.out
+          grep -q "info string NNUE evaluation using" /tmp/elefish_test.out
+          grep -q "ucciok" /tmp/elefish_test.out
+          grep -q "info depth 10" /tmp/elefish_test.out
+          grep -q "bestmove " /tmp/elefish_test.out
+
+      - name: Push wasm engine files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add wasm
+          if git diff --cached --quiet; then
+            echo "wasm engine is already up to date"
+          else
+            git commit -m "Update WASM engine"
+            git push origin HEAD:main
+          fi

@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include "../base/base2.h"
 #include "../base/parse.h"
 #include "ucci.h"
@@ -41,7 +42,6 @@ int main(void) {
   int i;
   bool bPonderTime;
   UcciCommStruct UcciComm;
-  PositionStruct posProbe;
 
   UcciCommEnum Comm;
   Comm = BootLine();
@@ -50,7 +50,16 @@ int main(void) {
   }
   bool bUci = (Comm == UCCI_COMM_UCI);
   char szNetFile[1024];
-  LocatePath(szNetFile, "pikafish.nnue");
+  const char *lpEvalFile = getenv("ELEFISH_NNUE");
+  if (lpEvalFile != NULL && lpEvalFile[0] != '\0') {
+    strcpy(szNetFile, lpEvalFile);
+  } else {
+#ifdef __EMSCRIPTEN__
+    strcpy(szNetFile, "pikafish.nnue");
+#else
+    LocatePath(szNetFile, "pikafish.nnue");
+#endif
+  }
   bPonderTime = false;
   PreGenInit();
   NewHash(24); // 24=16MB, 25=32MB, 26=64MB, ...
@@ -60,7 +69,6 @@ int main(void) {
   Search.nBanMoves = 0;
   Search.bQuit = Search.bBatch = Search.bDebug = false;
   Search.bUseHash = Search.bNullMove = true;
-  Search.bUseBook = Search.bKnowledge = false;
   Search.bUci = bUci;
   Search.bIdle = false;
   Search.nCountMask = INTERRUPT_COUNT - 1;
@@ -79,7 +87,6 @@ int main(void) {
   PrintLn("option idle type combo var none var small var medium var large default none");
   PrintLn("option pruning type combo var none var small var medium var large default large");
   PrintLn("option randomness type combo var none var tiny var small var medium var large var huge default none");
-  PrintLn("option newgame type button");
   NNUEInit(szNetFile);
   PrintLn(bUci ? "uciok" : "ucciok");
 
@@ -217,12 +224,6 @@ int main(void) {
         break;
       default:
         break;
-      }
-      break;
-    case UCCI_COMM_PROBE:
-      BuildPos(posProbe, UcciComm);
-      if (!PopHash(posProbe)) {
-        PopLeaf(posProbe);
       }
       break;
     case UCCI_COMM_QUIT:

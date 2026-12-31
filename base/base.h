@@ -1,5 +1,7 @@
 #include <assert.h>
-#ifdef __ANDROID__
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+#elif defined(__ANDROID__)
 #include <sys/time.h>
 #else
 #include <sys/timeb.h>
@@ -82,7 +84,13 @@ inline int PopCnt32(uint32_t dw) {
   return (n >> 16) + (n & 0x0000ffff);
 }
 
-#ifdef __ANDROID__
+#if defined(__EMSCRIPTEN__)
+
+inline int64_t GetTime() {
+  return (int64_t) emscripten_get_now();
+}
+
+#elif defined(__ANDROID__)
 
 inline int64_t GetTime() {
   timeval tv;

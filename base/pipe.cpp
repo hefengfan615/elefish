@@ -149,6 +149,43 @@ void PipeStruct::LineOutput(const char *szLineStr) const {
   WriteFile(hOutput, szWriteBuffer, nStrLen + 2, &dwBytes, NULL);
 }
 
+#elif defined(__EMSCRIPTEN__)
+
+#include <stdio.h>
+
+void PipeStruct::Open(const char *szProcFile) {
+  (void) szProcFile;
+  nEof = 0;
+  nInput = STDIN_FILENO;
+  nOutput = STDOUT_FILENO;
+  nReadEnd = 0;
+}
+
+void PipeStruct::Close(void) const {
+}
+
+void PipeStruct::ReadInput(void) {
+  size_t n;
+  if (nReadEnd >= LINE_INPUT_MAX_CHAR) {
+    return;
+  }
+  n = fread(szBuffer + nReadEnd, 1, LINE_INPUT_MAX_CHAR - nReadEnd, stdin);
+  if (n == 0) {
+    nEof = 1;
+  } else {
+    nReadEnd += (int) n;
+  }
+}
+
+bool PipeStruct::CheckInput(void) {
+  return nEof == 0 || nReadEnd > 0;
+}
+
+void PipeStruct::LineOutput(const char *szLineStr) const {
+  printf("%s\n", szLineStr);
+  fflush(stdout);
+}
+
 #else
 
 #include <stdlib.h>
@@ -251,6 +288,31 @@ bool PipeStruct::GetBuffer(char *szLineStr) {
   }
 }
 
+#ifdef __EMSCRIPTEN__
+bool PipeStruct::LineInput(char *szLineStr) {
+  while (true) {
+    char *lp;
+    if (GetBuffer(szLineStr)) {
+      return true;
+    }
+    if (nEof) {
+      if (nReadEnd > 0) {
+        memcpy(szLineStr, szBuffer, nReadEnd);
+        szLineStr[nReadEnd] = '\0';
+        nReadEnd = 0;
+        lp = strchr(szLineStr, '\r');
+        if (lp != NULL) {
+          *lp = '\0';
+        }
+        return true;
+      }
+      strcpy(szLineStr, "quit");
+      return true;
+    }
+    ReadInput();
+  }
+}
+#else
 bool PipeStruct::LineInput(char *szLineStr) {
   if (GetBuffer(szLineStr)) {
     return true;
@@ -271,3 +333,5 @@ bool PipeStruct::LineInput(char *szLineStr) {
     return false;
   }
 }
+
+#endif

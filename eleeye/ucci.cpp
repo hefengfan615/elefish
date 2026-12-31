@@ -140,49 +140,10 @@ UcciCommEnum IdleLine(UcciCommStruct &UcciComm, bool bDebug) {
         UcciComm.bCheck = true;
       }
 
-    // (5) "usebook"选项
-    } else if (StrEqvSkip(lp, "usebook ")) {
-      UcciComm.Option = UCCI_OPTION_USEBOOK;
-      if (StrEqv(lp, "off")) {
-        UcciComm.bCheck = false;
-      } else if (StrEqv(lp, "false")) {
-        UcciComm.bCheck = false;
-      } else {
-        UcciComm.bCheck = true;
-      }
-
-    // (6) "useegtb"选项
-    } else if (StrEqvSkip(lp, "useegtb ")) {
-      UcciComm.Option = UCCI_OPTION_USEEGTB;
-      if (StrEqv(lp, "off")) {
-        UcciComm.bCheck = false;
-      } else if (StrEqv(lp, "false")) {
-        UcciComm.bCheck = false;
-      } else {
-        UcciComm.bCheck = true;
-      }
-
-    // (7) "bookfiles"选项
-    } else if (StrEqvSkip(lp, "bookfiles ")) {
-      UcciComm.Option = UCCI_OPTION_BOOKFILES;
-      UcciComm.szOption = lp;
-
-    // (8) "egtbpaths"选项
-    } else if (StrEqvSkip(lp, "egtbpaths ")) {
-      UcciComm.Option = UCCI_OPTION_EGTBPATHS;
-      UcciComm.szOption = lp;
-
-    // (9) "evalapi"选项，3.3以后不再支持
-
     // (10) "hashsize"选项
     } else if (StrEqvSkip(lp, "hashsize ")) {
       UcciComm.Option = UCCI_OPTION_HASHSIZE;
       UcciComm.nSpin = Str2Digit(lp, 0, 1024);
-
-    // (11) "threads"选项
-    } else if (StrEqvSkip(lp, "threads ")) {
-      UcciComm.Option = UCCI_OPTION_THREADS;
-      UcciComm.nSpin = Str2Digit(lp, 0, 32);
 
     // (12) "promotion"选项
     } else if (StrEqvSkip(lp, "promotion ")) {
@@ -227,22 +188,6 @@ UcciCommEnum IdleLine(UcciCommStruct &UcciComm, bool bDebug) {
         UcciComm.Grade = UCCI_GRADE_LARGE;
       }
 
-    // (15) "knowledge"选项
-    } else if (StrEqvSkip(lp, "knowledge ")) {
-      UcciComm.Option = UCCI_OPTION_KNOWLEDGE;
-      if (false) {
-      } else if (StrEqv(lp, "none")) {
-        UcciComm.Grade = UCCI_GRADE_NONE;
-      } else if (StrEqv(lp, "small")) {
-        UcciComm.Grade = UCCI_GRADE_SMALL;
-      } else if (StrEqv(lp, "medium")) {
-        UcciComm.Grade = UCCI_GRADE_MEDIUM;
-      } else if (StrEqv(lp, "large")) {
-        UcciComm.Grade = UCCI_GRADE_LARGE;
-      } else {
-        UcciComm.Grade = UCCI_GRADE_LARGE;
-      }
-
     // (16) "randomness"选项
     } else if (StrEqvSkip(lp, "randomness ")) {
       UcciComm.Option = UCCI_OPTION_RANDOMNESS;
@@ -262,24 +207,6 @@ UcciCommEnum IdleLine(UcciCommStruct &UcciComm, bool bDebug) {
       } else {
         UcciComm.Grade = UCCI_GRADE_NONE;
       }
-
-    // (17) "style"选项
-    } else if (StrEqvSkip(lp, "style ")) {
-      UcciComm.Option = UCCI_OPTION_STYLE;
-      if (false) {
-      } else if (StrEqv(lp, "solid")) {
-        UcciComm.Style = UCCI_STYLE_SOLID;
-      } else if (StrEqv(lp, "normal")) {
-        UcciComm.Style = UCCI_STYLE_NORMAL;
-      } else if (StrEqv(lp, "risky")) {
-        UcciComm.Style = UCCI_STYLE_RISKY;
-      } else {
-        UcciComm.Style = UCCI_STYLE_NORMAL;
-      }
-
-    // (18) "newgame"选项
-    } else if (StrEqv(lp, "newgame")) {
-      UcciComm.Option = UCCI_OPTION_NEWGAME;
 
     // (19) 无法识别的选项，有扩充的余地
     } else {
@@ -351,9 +278,6 @@ UcciCommEnum IdleLine(UcciCommStruct &UcciComm, bool bDebug) {
   } else if (StrEqv(lp, "stop")) {
     return UCCI_COMM_STOP;
 
-  // 7. "probe {<special_position> | fen <fen_string>} [moves <move_list>]"指令
-  } else if (StrEqvSkip(lp, "probe ")) {
-    return ParsePos(UcciComm, lp) ? UCCI_COMM_PROBE : UCCI_COMM_UNKNOWN;
 
   // 8. "quit"指令
   } else if (StrEqv(lp, "quit")) {
@@ -367,7 +291,6 @@ UcciCommEnum IdleLine(UcciCommStruct &UcciComm, bool bDebug) {
 
 UcciCommEnum BusyLine(UcciCommStruct &UcciComm, bool bDebug) {
   char szLineStr[LINE_INPUT_MAX_CHAR];
-  char *lp;
   if (pipeStd.LineInput(szLineStr)) {
     if (bDebug) {
       printf("info busyline [%s]\n", szLineStr);
@@ -387,12 +310,7 @@ UcciCommEnum BusyLine(UcciCommStruct &UcciComm, bool bDebug) {
     } else if (StrEqv(szLineStr, "quit")) {
       return UCCI_COMM_QUIT;
     } else {
-      lp = szLineStr;
-      if (StrEqvSkip(lp, "probe ")) {
-        return ParsePos(UcciComm, lp) ? UCCI_COMM_PROBE : UCCI_COMM_UNKNOWN;
-      } else {
-        return UCCI_COMM_UNKNOWN;
-      }
+      return UCCI_COMM_UNKNOWN;
     }
   } else {
     return UCCI_COMM_UNKNOWN;

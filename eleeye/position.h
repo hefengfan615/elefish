@@ -359,9 +359,6 @@ struct PositionStruct {
     // 长将判负的分值，低于BAN_VALUE将不写入置换表(参阅"hash.cpp")
     return vlRep == REP_LOSS ? nDistance - BAN_VALUE : vlRep == REP_WIN ? BAN_VALUE - nDistance : DrawValue();
   }
-  int Material(void) const {               // 子力平衡，包括先行权因素
-    return SIDE_VALUE(sdPlayer, vlWhite - vlBlack) + PreEval.vlAdvanced;
-  }
 
   // 着法生成过程，由于这些过程代码量特别大，所以把他们都集中在"genmoves.cpp"中
   bool Protected(int sd, int sqSrc, int sqExcept = 0) const; // 棋子保护判断
@@ -377,10 +374,6 @@ struct PositionStruct {
 
   // 着法生成过程，由于这些过程代码量特别大，所以把他们都集中在"preeval.cpp"和"evaluate.cpp"中
   void PreEvaluate(void);
-  int AdvisorShape(void) const;
-  int StringHold(void) const;
-  int RookMobility(void) const;
-  int KnightTrap(void) const;
   int Evaluate(int vlAlpha, int vlBeta) const;
 }; // pos
 

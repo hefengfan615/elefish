@@ -18,25 +18,19 @@ const int UCCI_MAX_DEPTH = 32; // UCCI引擎思考的极限深度
 
 // 和UCCI指令中关键字有关的选项
 enum UcciOptionEnum {
-  UCCI_OPTION_UNKNOWN, UCCI_OPTION_BATCH, UCCI_OPTION_DEBUG, UCCI_OPTION_PONDER, UCCI_OPTION_USEHASH, UCCI_OPTION_USEBOOK, UCCI_OPTION_USEEGTB,
-  UCCI_OPTION_BOOKFILES, UCCI_OPTION_EGTBPATHS, UCCI_OPTION_HASHSIZE, UCCI_OPTION_THREADS, UCCI_OPTION_PROMOTION,
-  UCCI_OPTION_IDLE, UCCI_OPTION_PRUNING, UCCI_OPTION_KNOWLEDGE, UCCI_OPTION_RANDOMNESS, UCCI_OPTION_STYLE, UCCI_OPTION_NEWGAME
-}; // 由"setoption"指定的选项
-enum UcciRepetEnum {
-  UCCI_REPET_ALWAYSDRAW, UCCI_REPET_CHECKBAN, UCCI_REPET_ASIANRULE, UCCI_REPET_CHINESERULE
-}; // 选项"repetition"的设定值
+  UCCI_OPTION_UNKNOWN, UCCI_OPTION_BATCH, UCCI_OPTION_DEBUG, UCCI_OPTION_PONDER,
+  UCCI_OPTION_USEHASH, UCCI_OPTION_HASHSIZE, UCCI_OPTION_PROMOTION,
+  UCCI_OPTION_IDLE, UCCI_OPTION_PRUNING, UCCI_OPTION_RANDOMNESS
+}; // setoption option type
 enum UcciGradeEnum {
   UCCI_GRADE_NONE, UCCI_GRADE_TINY, UCCI_GRADE_SMALL, UCCI_GRADE_MEDIUM, UCCI_GRADE_LARGE, UCCI_GRADE_HUGE
 }; // 选项"idle"、"pruning"、"knowledge"、"selectivity"的设定值
-enum UcciStyleEnum {
-  UCCI_STYLE_SOLID, UCCI_STYLE_NORMAL, UCCI_STYLE_RISKY
-}; // 选项"style"的设定值
 enum UcciGoEnum {
   UCCI_GO_DEPTH, UCCI_GO_NODES, UCCI_GO_TIME_MOVESTOGO, UCCI_GO_TIME_INCREMENT
 }; // 由"go"指令指定的时间模式，分别是限定深度、限定结点数、时段制和加时制
 enum UcciCommEnum {
   UCCI_COMM_UNKNOWN, UCCI_COMM_UCCI, UCCI_COMM_UCI, UCCI_COMM_ISREADY, UCCI_COMM_PONDERHIT, UCCI_COMM_PONDERHIT_DRAW, UCCI_COMM_STOP,
-  UCCI_COMM_SETOPTION, UCCI_COMM_POSITION, UCCI_COMM_BANMOVES, UCCI_COMM_GO, UCCI_COMM_PROBE, UCCI_COMM_QUIT
+  UCCI_COMM_SETOPTION, UCCI_COMM_POSITION, UCCI_COMM_BANMOVES, UCCI_COMM_GO, UCCI_COMM_QUIT
 }; // UCCI指令类型
 
 // UCCI指令可以解释成以下这个抽象的结构
@@ -53,9 +47,7 @@ union UcciCommStruct {
     union {                // 选项值
       int nSpin;           // "spin"类型的选项的值
       bool bCheck;         // "check"类型的选项的值
-      UcciRepetEnum Repet; // "combo"类型的选项"repetition"的值
       UcciGradeEnum Grade; // "combo"类型的选项"pruning"、"knowledge"和"selectivity"的值
-      UcciStyleEnum Style; // "combo"类型的选项"style"的值
       char *szOption;      // "string"类型的选项的值
     };                     // "button"类型的选项没有值
   };

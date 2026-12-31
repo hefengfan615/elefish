@@ -99,7 +99,6 @@ static bool Interrupt(void) {
   return false;
 #else
   UcciCommStruct UcciComm;
-  PositionStruct posProbe;
   // 如果不是批处理模式，那么先调用UCCI解释程序，再判断是否中止
   switch (BusyLine(UcciComm, Search.bDebug)) {
   case UCCI_COMM_ISREADY:
@@ -130,11 +129,6 @@ static bool Interrupt(void) {
     // "stop"指令发送中止信号
     Search2.bStop = true;
     return true;
-  case UCCI_COMM_PROBE:
-    // "probe"指令输出Hash表信息
-    BuildPos(posProbe, UcciComm);
-    PopHash(posProbe);
-    return false;
   case UCCI_COMM_QUIT:
     // "quit"指令发送退出信号
     Search.bQuit = Search2.bStop = true;
@@ -308,19 +302,6 @@ static int SearchQuiesc(PositionStruct &pos, int vlAlpha, int vlBeta) {
     return vlBest;
   }
 }
-
-#ifndef CCHESS_A3800
-
-// UCCI支持 - 输出叶子结点的局面信息
-void PopLeaf(PositionStruct &pos) {
-  int vl;
-  Search2.nAllNodes = 0;
-  vl = SearchQuiesc(pos, -MATE_VALUE, MATE_VALUE);
-  printf("pophash lowerbound %d depth 0 upperbound %d depth 0\n", vl, vl);
-  fflush(stdout);
-}
-
-#endif
 
 const bool NO_NULL = true; // "SearchCut()"的参数，是否禁止空着裁剪
 

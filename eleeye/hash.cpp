@@ -273,36 +273,3 @@ int ProbeHashQ(const PositionStruct &pos, int vlAlpha, int vlBeta) {
 }
 
 #endif
-
-#ifndef CCHESS_A3800
-
-// UCCI支持 - 输出Hash表中的局面信息
-bool PopHash(const PositionStruct &pos) {
-  HashStruct hsh;
-  uint32_t dwMoveStr;
-  int i;
-
-  for (i = 0; i < HASH_LAYERS; i ++) {
-    hsh = HASH_ITEM(pos, i);
-    if (HASH_POS_EQUAL(hsh, pos)) {
-      printf("pophash");
-      if (hsh.wmv != 0) {
-        __ASSERT(pos.LegalMove(hsh.wmv));
-        dwMoveStr = MOVE_COORD(hsh.wmv);
-        printf(" bestmove %.4s", (const char *) &dwMoveStr);
-      }
-      if (hsh.ucBetaDepth > 0) {
-        printf(" lowerbound %d depth %d", hsh.svlBeta, hsh.ucBetaDepth);
-      }
-      if (hsh.ucAlphaDepth > 0) {
-        printf(" upperbound %d depth %d", hsh.svlAlpha, hsh.ucAlphaDepth);
-      }
-      printf("\n");
-      fflush(stdout);
-      return true;
-    }
-  }
-  return false;
-}
-
-#endif

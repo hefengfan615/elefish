@@ -92,9 +92,4 @@ int ProbeHash(const PositionStruct &pos, int vlAlpha, int vlBeta, int nDepth, bo
   int ProbeHashQ(const PositionStruct &pos, int vlAlpha, int vlBeta);   // 获取置换表局面信息(静态搜索)
 #endif
 
-#ifndef CCHESS_A3800
-  // UCCI支持 - 输出Hash表中的局面信息
-  bool PopHash(const PositionStruct &pos);
-#endif
-
 #endif
