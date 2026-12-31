@@ -89,31 +89,45 @@ label {
   box-shadow: 0 0 2px #7e7e7e;
   background: #fff;
   text-align: left;
-  overflow-y: scroll;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 15px;
   width: 521px;
+  max-width: 100%;
   height: 200px;
   margin-top: 6px;
   word-wrap: normal;
-  word-break: keep-all;
+  word-break: normal;
 }
 .thinking-detail .info {
-  padding-bottom: 6px;
-  margin-bottom: 6px;
-  border-bottom: 1px solid #e8e8e8;
-  line-height: 1.5;
+  padding-bottom: 10px;
 }
 .thinking-detail .info .brief {
   font-weight: 700;
-  font-size: 0.88rem;
+  font-size: 0.9rem;
+  line-height: 1.4;
   white-space: normal;
-  word-break: break-all;
+  word-break: normal;
+}
+.thinking-detail .info .brief span {
+  white-space: nowrap;
 }
 .thinking-detail .pv {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(4.4em, 1fr));
+  column-gap: 0.2em;
+  row-gap: 2px;
   font-size: 0.8rem;
+  line-height: 1.4;
+  font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "SimHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
   white-space: normal;
-  word-break: break-all;
-  color: #333;
+  word-break: normal;
+}
+.thinking-detail .pv .pv-move {
+  white-space: nowrap;
+  text-align: left;
 }
 .thinking-detail .message {
   text-align: center;
@@ -281,7 +295,7 @@ function layoutBoard() {
   container.style.transformOrigin = "top left";
   wrap.style.width = Math.round(BOARD_WIDTH * scale) + "px";
   wrap.style.height = Math.round(BOARD_HEIGHT * scale) + "px";
-  info.style.width = Math.round(BOARD_WIDTH * scale) + "px";
+  info.style.width = stacked ? Math.min(window.innerWidth - 16, 521) + "px" : Math.round(BOARD_WIDTH * scale) + "px";
   info.style.height = (stacked ? 170 : 200) + "px";
 }
 window.addEventListener("resize", layoutBoard);
@@ -385,12 +399,12 @@ function move2ChineseAfterMove(pos, mv) {
   return s;
 }
 
-// 将整条 PV（所有后续招法）转为中文记谱：逐着推进，红黑双方分别使用各自棋子文字
-function pvToChinese(pos, pv) {
-  if (!pv || !pv.length) {
-    return "";
-  }
+// 将整条 PV（所有后续招法）转为中文记谱数组：逐着推进，红黑双方分别使用各自棋子文字
+function pvChineseList(pos, pv) {
   var out = [];
+  if (!pv || !pv.length) {
+    return out;
+  }
   var made = 0;
   for (var i = 0; i < pv.length; i ++) {
     var mv = pv[i];
@@ -408,7 +422,7 @@ function pvToChinese(pos, pv) {
     pos.undoMakeMove();
     made --;
   }
-  return out.join(" ");
+  return out;
 }
 
 function formatNps(nps) {
@@ -467,26 +481,39 @@ function renderInfoEntry(pos, info) {
     scoreText = (info.score > 0 ? "+" : "") + info.score;
   }
   var hasMove = info.move && pos.legalMove(info.move);
-  var cn = hasMove ? move2Chinese(pos, info.move) : "";
-  var pvText = pvToChinese(pos, info.pv);
-  if (!pvText) {
-    pvText = cn || "—";
+  var cn = hasMove ? move2Chinese(pos, info.move) : "-";
+  var moves = pvChineseList(pos, info.pv);
+  if (!moves.length) {
+    moves = [cn];
   }
-  var timeText = info.millis < 1000 ?
-      Math.max(0, Math.round(info.millis)) + "ms" : (info.millis / 1000).toFixed(2) + "s";
-  var hashText = ((info.hashfull || 0) / 10).toFixed(1) + "%";
+  var timeSec = info.millis < 1000 ? (info.millis / 1000).toFixed(2) : (info.millis / 1000).toFixed(1);
+  var fields = [
+    "深度: " + info.depth,
+    sideLabel + ": " + scoreText,
+    "耗时: " + timeSec + "s",
+    "NPS: " + formatNps(info.nps || 0),
+    "节点: " + info.nodes
+  ];
   var div = document.createElement("div");
   div.className = "info " + cls;
   var brief = document.createElement("div");
   brief.className = "brief";
-  brief.textContent = "深度: " + info.depth + "/" + (info.seldepth || info.depth) +
-      " " + sideLabel + ": " + scoreText +
-      (cn ? " 最佳: " + cn : "") + " 耗时: " + timeText +
-      " NPS: " + formatNps(info.nps || 0) + " 节点: " + info.nodes +
-      " 置换表: " + hashText;
+  for (var i = 0; i < fields.length; i ++) {
+    if (i > 0) {
+      brief.appendChild(document.createTextNode(" "));
+    }
+    var span = document.createElement("span");
+    span.textContent = fields[i];
+    brief.appendChild(span);
+  }
   var pv = document.createElement("div");
   pv.className = "pv";
-  pv.textContent = "变化: " + pvText;
+  for (var j = 0; j < moves.length; j ++) {
+    var mvSpan = document.createElement("span");
+    mvSpan.className = "pv-move";
+    mvSpan.textContent = moves[j];
+    pv.appendChild(mvSpan);
+  }
   div.appendChild(brief);
   div.appendChild(pv);
   infoListEl.appendChild(div);
