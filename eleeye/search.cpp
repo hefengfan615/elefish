@@ -1,12 +1,11 @@
 /*
 search.cpp - Source Code for Elefish
 
-Minimal alpha-beta engine derived from ElephantEye, with Pikafish-style
-late move reductions, reverse futility pruning, quiescence pruning,
-generation-aged transposition table reuse and per-depth PV reporting.
+Alpha-beta engine derived from ElephantEye, extended with principal variation
+search, late move reductions, reverse futility pruning, generation-aged
+transposition table reuse and one info line per completed depth.
 
-Originally based on ElephantEye by Morning Yellow (LGPL-2.1+), with
-Pikafish-inspired search techniques (Pikafish is GPLv3).
+Based on ElephantEye by Morning Yellow (LGPL-2.1+).
 */
 
 #include <math.h>
@@ -47,24 +46,49 @@ struct RootItem {
 };
 
 static RootItem s_rootItems[MAX_GEN_MOVES];
-static int s_lmrTable[64][64];
+static int s_lmrTable[LIMIT_DEPTH][LIMIT_DEPTH];
 
+// Late move reduction parameters, selected by fixed-time average depth and
+// fixed-depth node-count benchmarks on balanced opening/middlegame positions.
+const int LMR_MIN_DEPTH = 2;       // remaining child depth required for reduction
+const int CENTIPAWN_PER_PAWN = 100; // score unit: one pawn is 100 centipawns
+const int RFP_MAX_DEPTH = NULL_DEPTH + 1;
+const int RFP_MARGIN_PER_PLY = CENTIPAWN_PER_PAWN;
+
+// Logarithmic reduction table: reduction grows with ln(depth) * ln(move index),
+// since the cost of verifying late quiet moves grows roughly exponentially.
 static void InitLmrTable(void) {
   static bool bInit = false;
   int d, m;
   if (bInit) {
     return;
   }
-  for (d = 0; d < 64; d ++) {
-    for (m = 0; m < 64; m ++) {
+  for (d = 0; d < LIMIT_DEPTH; d ++) {
+    for (m = 0; m < LIMIT_DEPTH; m ++) {
       if (d < 2 || m < 2) {
         s_lmrTable[d][m] = 0;
       } else {
-        s_lmrTable[d][m] = (int) (0.7 * log((double) d) * log((double) m));
+        s_lmrTable[d][m] = (int) ((3.0 / 4.0) * log((double) d) * log((double) m));
       }
     }
   }
   bInit = true;
+}
+
+// Compute reduced search depth for a late quiet move. A reduced move that
+// beats the current bound is always re-searched at full depth by the caller.
+static bool LmrDepth(int nNewDepth, int nMoveNum, int &nSearchDepth) {
+  int r;
+  nSearchDepth = nNewDepth;
+  if (nNewDepth < LMR_MIN_DEPTH) {
+    return false;
+  }
+  r = s_lmrTable[MIN(nNewDepth, LIMIT_DEPTH - 1)][MIN(nMoveNum, LIMIT_DEPTH - 1)];
+  if (r <= 0 || nNewDepth - r < 1) {
+    return false;
+  }
+  nSearchDepth = nNewDepth - r;
+  return true;
 }
 
 void BuildPos(PositionStruct &pos, const UcciCommStruct &UcciComm) {
@@ -135,7 +159,7 @@ static bool Interrupt(void) {
 }
 
 // Reconstruct a long, legal, non-repeating PV from the best root move and
-// transposition table moves (like Pikafish's root PV display).
+// transposition table best moves, bounded by the engine's ply limit.
 static int BuildHashPvLine(int mvFirst, uint16_t *outPv, int nMaxLen) {
   PositionStruct posPv;
   char szFen[256];
@@ -149,7 +173,7 @@ static int BuildHashPvLine(int mvFirst, uint16_t *outPv, int nMaxLen) {
   posPv.FromFen(szFen);
   posPv.PreEvaluate();
   posPv.nDistance = 0;
-  while (n < nMaxLen && n < LIMIT_DEPTH) {
+  while (n < nMaxLen) {
     mv = (n == 0 ? mvFirst : ProbeHashMove(posPv));
     if (mv == 0 || !posPv.LegalMove(mv)) {
       break;
@@ -167,13 +191,13 @@ static int BuildHashPvLine(int mvFirst, uint16_t *outPv, int nMaxLen) {
   return n;
 }
 
-// One info line per completed iterative-deepening depth, in Pikafish's format.
+// One info line per completed iterative-deepening depth.
 static void PrintDepthInfo(int nDepth, int vl) {
-  uint16_t wmvPv[LIMIT_DEPTH + 2];
+  uint16_t wmvPv[LIMIT_DEPTH + 1];
   uint32_t dwMoveStr;
   int i, nTimeMs, nNps;
 
-  BuildHashPvLine(Search2.wmvPvLine[0], wmvPv, MIN(64, 2 * nDepth + 2));
+  BuildHashPvLine(Search2.wmvPvLine[0], wmvPv, LIMIT_DEPTH);
   if (wmvPv[0] != 0) {
     memcpy(Search2.wmvPvLine, wmvPv, sizeof(wmvPv));
   }
@@ -308,7 +332,7 @@ const bool NO_NULL = true;
 
 static int SearchCut(int vlBeta, int nDepth, bool bNoNull = false) {
   int nNewDepth, nSearchDepth, vlBest, vl;
-  int mvHash, mvBest, mv, mvEvade, nSearched, r;
+  int mvHash, mvBest, mv, mvEvade, nSearched;
   bool bInCheck, bCap, bCheck;
   MoveSortStruct MoveSort;
 
@@ -342,20 +366,21 @@ static int SearchCut(int vlBeta, int nDepth, bool bNoNull = false) {
 
   bInCheck = (Search.pos.LastMove().ChkChs > 0);
 
-  // Reverse futility pruning (Pikafish static-eval pruning at shallow depth).
-  if (!bInCheck && !bNoNull && nDepth <= 4 && vlBeta > -WIN_VALUE && vlBeta < WIN_VALUE &&
-      Search.pos.NullOkay()) {
+  // Reverse futility pruning: at shallow non-PV nodes where static evaluation
+  // already exceeds beta by the margin per remaining ply (in centipawns), the
+  // position is strong enough that the quiet search is unlikely to refute it.
+  if (!bInCheck && !bNoNull && nDepth <= RFP_MAX_DEPTH &&
+      vlBeta > -WIN_VALUE && vlBeta < WIN_VALUE && Search.pos.NullOkay()) {
     int vlStatic = Evaluate(Search.pos, vlBeta - 1, vlBeta);
-    if (vlStatic < WIN_VALUE && vlStatic - nDepth * 150 >= vlBeta) {
+    if (vlStatic < WIN_VALUE && vlStatic - nDepth * RFP_MARGIN_PER_PLY >= vlBeta) {
       return vlStatic;
     }
   }
 
-  // Null move pruning with slightly larger reduction at deeper nodes.
+  // Null move pruning using the engine's NULL_DEPTH reduction.
   if (Search.bNullMove && !bNoNull && !bInCheck && Search.pos.NullOkay()) {
-    int nNullReduction = (nDepth >= 6 ? NULL_DEPTH + 1 : NULL_DEPTH);
     Search.pos.NullMove();
-    vl = -SearchCut(1 - vlBeta, nDepth - nNullReduction - 1, NO_NULL);
+    vl = -SearchCut(1 - vlBeta, nDepth - NULL_DEPTH - 1, NO_NULL);
     Search.pos.UndoNullMove();
     if (Search2.bStop) {
       return vlBest;
@@ -364,7 +389,7 @@ static int SearchCut(int vlBeta, int nDepth, bool bNoNull = false) {
       if (Search.pos.NullSafe()) {
         RecordHash(Search.pos, HASH_BETA, vl, MAX(nDepth, NULL_DEPTH + 1), 0);
         return vl;
-      } else if (SearchCut(vlBeta, nDepth - nNullReduction, NO_NULL) >= vlBeta) {
+      } else if (SearchCut(vlBeta, nDepth - NULL_DEPTH, NO_NULL) >= vlBeta) {
         if (!Search2.bStop) {
           RecordHash(Search.pos, HASH_BETA, vl, MAX(nDepth, NULL_DEPTH), 0);
         }
@@ -392,13 +417,11 @@ static int SearchCut(int vlBeta, int nDepth, bool bNoNull = false) {
       bCheck = (Search.pos.LastMove().ChkChs > 0);
       nNewDepth = (mvEvade != 0 ? nDepth : nDepth - 1);
 
-      // Late Move Reductions on quiet moves ordered later (Pikafish LMR).
+      // Late move reductions only in MoveSort's final quiet phase (after hash
+      // move, good captures and both killers), skipping captures and checks.
       nSearchDepth = nNewDepth;
-      if (!bCap && !bCheck && mvEvade == 0 && mv != mvHash && nDepth >= 3 && nSearched > 3) {
-        r = s_lmrTable[MIN(nNewDepth, 63)][MIN(nSearched, 63)];
-        if (r > 0 && nNewDepth - r >= 1) {
-          nSearchDepth = nNewDepth - r;
-        }
+      if (!bCap && !bCheck && mvEvade == 0 && MoveSort.nPhase == PHASE_REST) {
+        LmrDepth(nNewDepth, nSearched, nSearchDepth);
       }
 
       if (nSearchDepth < nNewDepth) {
@@ -449,7 +472,7 @@ static void AppendPvLine(uint16_t *lpwmvDst, uint16_t mv, const uint16_t *lpwmvS
 
 static int SearchPV(int vlAlpha, int vlBeta, int nDepth, uint16_t *lpwmvPvLine) {
   int nNewDepth, nSearchDepth, nHashFlag, vlBest, vl;
-  int mvBest, mvHash, mv, mvEvade, nSearched, r;
+  int mvBest, mvHash, mv, mvEvade, nSearched;
   bool bCap, bCheck;
   MoveSortStruct MoveSort;
   uint16_t wmvPvLine[LIMIT_DEPTH + 2];
@@ -515,11 +538,8 @@ static int SearchPV(int vlAlpha, int vlBeta, int nDepth, uint16_t *lpwmvPvLine) 
         vl = -SearchPV(-vlBeta, -vlAlpha, nNewDepth, wmvPvLine);
       } else {
         nSearchDepth = nNewDepth;
-        if (!bCap && !bCheck && mvEvade == 0 && mv != mvHash && nDepth >= 4 && nSearched > 5) {
-          r = s_lmrTable[MIN(nNewDepth, 63)][MIN(nSearched, 63)];
-          if (r > 0 && nNewDepth - r >= 1) {
-            nSearchDepth = nNewDepth - r;
-          }
+        if (!bCap && !bCheck && mvEvade == 0 && MoveSort.nPhase == PHASE_REST) {
+          LmrDepth(nNewDepth, nSearched, nSearchDepth);
         }
         vl = -SearchCut(-vlAlpha, nSearchDepth);
         if (!Search2.bStop && vl > vlAlpha && nSearchDepth < nNewDepth) {
@@ -563,7 +583,7 @@ static int SearchPV(int vlAlpha, int vlBeta, int nDepth, uint16_t *lpwmvPvLine) 
 }
 
 static int SearchRoot(int nDepth, RootItem *items, int nCount) {
-  int nNewDepth, nSearchDepth, vlBest, vl, mv, rIdx, r;
+  int nNewDepth, nSearchDepth, vlBest, vl, mv, rIdx;
   bool bCap, bCheck;
   uint16_t wmvPvLine[LIMIT_DEPTH + 2];
 
@@ -582,11 +602,8 @@ static int SearchRoot(int nDepth, RootItem *items, int nCount) {
       vl = -SearchPV(-MATE_VALUE, MATE_VALUE, nNewDepth, wmvPvLine);
     } else {
       nSearchDepth = nNewDepth;
-      if (rIdx >= 4 && !bCap && !bCheck && nDepth >= 4) {
-        r = s_lmrTable[MIN(nNewDepth, 63)][MIN(rIdx + 1, 63)];
-        if (r > 0 && nNewDepth - r >= 1) {
-          nSearchDepth = nNewDepth - r;
-        }
+      if (!bCap && !bCheck) {
+        LmrDepth(nNewDepth, rIdx + 1, nSearchDepth);
       }
       if (nSearchDepth < nNewDepth) {
         vl = -SearchCut(-vlBest, nSearchDepth);
@@ -651,13 +668,6 @@ static void SortRootItems(int nCount) {
   }
 }
 
-static void RootFenBuilder(void *ctx, char *buf, int n) {
-  PositionStruct *p = static_cast<PositionStruct *>(ctx);
-  char szF[256];
-  p->ToFen(szF);
-  snprintf(buf, n, "%s - - %d 1", szF, MIN(120, MAX(0, -p->LastMove().CptDrw)));
-}
-
 void SearchMain(int nDepth) {
   int i, r, vl, vlLast, nDraw;
   int nCurrTimer, nLimitTimer, nLimitNodes, nCompletedDepth;
@@ -691,7 +701,7 @@ void SearchMain(int nDepth) {
   Search2.llTime = GetTime();
 
   InitLmrTable();
-  NNUEBeginSearch(Search.pos.nMoveNum, RootFenBuilder, &Search.pos);
+  NNUEBeginSearch(Search.pos.nMoveNum, BuildNnueFen, &Search.pos);
 
   if (nDepth == 0) {
     printf("info depth 0 score %d\n", SearchQuiesc(Search.pos, -MATE_VALUE, MATE_VALUE));

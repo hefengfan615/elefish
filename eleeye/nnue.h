@@ -1,5 +1,5 @@
 /*
-nnue.h - Pikafish NNUE evaluation bridge for Elefish
+nnue.h - Interface for the NNUE evaluation bridge in Elefish
 */
 
 #ifndef ELEFISH_NNUE_H
@@ -7,15 +7,19 @@ nnue.h - Pikafish NNUE evaluation bridge for Elefish
 
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef void (*ElefishFenBuilder)(void *ctx, char *buf, int bufSize);
 
-void NNUEInit(const char *szNetFile);
-
-// Bind the NNUE incremental position to the root position of a new search.
+void NNUEInit(const char *szNetFile, int nWinValue, int nDrawPlies);
 void NNUEBeginSearch(int nRootMoveNum, ElefishFenBuilder fnFen, void *ctx);
-
-// Incremental NNUE evaluation. lpwMoves contains the ElephantEye wmv history
-// starting at rbsList[1] (index 0 is the sentinel entry) up to the current ply.
 int NNUEEvaluateMoves(const uint16_t *lpwMoves, int nMoveCount, ElefishFenBuilder fnFen, void *ctx);
+void BuildNnueFen(void *ctx, char *buf, int bufSize);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

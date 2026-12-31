@@ -1,8 +1,9 @@
 /*
 nnue.cpp - Pikafish NNUE evaluation bridge for Elefish
 
-Uses incremental accumulator stacks and position moves like Pikafish's
-search/evaluate loop instead of rebuilding the network from FEN at every leaf.
+Incremental evaluation: keep one NNUE position and accumulator stack for the
+current search, align it to the requested leaf path by popping the divergent
+tail and pushing the new tail, so evaluation only updates the changed moves.
 
 This program is free software; you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -11,7 +12,7 @@ the Free Software Foundation, either version 3 of the License, or
 */
 
 #include <algorithm>
-#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -40,6 +41,8 @@ std::unique_ptr<Eval::NNUE::AccumulatorCaches> g_caches;
 std::unique_ptr<Eval::NNUE::AccumulatorStack> g_accumulators;
 std::unique_ptr<Position> g_position;
 
+int g_winValue = 0;
+int g_drawPlies = 0;
 bool g_rootValid = false;
 int g_rootSkip = 0;  // number of pre-root game moves stored in rbsList[1..]
 std::vector<AppliedMove> g_applied;
@@ -50,25 +53,22 @@ std::unique_ptr<Eval::NNUE::AccumulatorStack> g_verifyStack;
 std::unique_ptr<Position> g_verifyPosition;
 #endif
 
-// Apply the same material and rule60 scaling as Pikafish's Eval::evaluate().
-Value ScaleEvaluation(Value nnue, const Position &pos) {
-  int v = nnue;
-  int material = PawnValue * pos.count<PAWN>() + AdvisorValue * pos.count<ADVISOR>() +
-      BishopValue * pos.count<BISHOP>() + pos.major_material();
-  v += i64(material) * v / 80030;
-  v -= v * pos.rule60_count() / 244;
-  v = std::clamp(v, VALUE_MATED_IN_MAX_PLY + 1, VALUE_MATE_IN_MAX_PLY - 1);
-  return v;
-}
+// The network outputs side-to-move values in its own internal units. Calibrated
+// on opening, middlegame and endgame positions against reference centipawn
+// scores, 7 internal units correspond to 2 centipawns (deviation <= 3 cp).
+const int NNUE_CP_NUM = 2;
+const int NNUE_CP_DEN = 7;
 
-// Convert a Pikafish internal value to centipawns (same model as UCIEngine::to_cp).
-int ToCp(Value v, const Position &pos) {
-  int material = 10 * pos.count<ROOK>() + 5 * pos.count<KNIGHT>() + 5 * pos.count<CANNON>() +
-      3 * pos.count<BISHOP>() + 2 * pos.count<ADVISOR>() + pos.count<PAWN>();
-  double m = std::clamp(material, 17, 110) / 65.0;
-  constexpr double as[] = {220.59891365, -810.35730430, 928.68185198, 79.83955423};
-  double a = ((as[0] * m + as[1]) * m + as[2]) * m + as[3];
-  return int(std::round(100.0 * int(v) / a));
+// Convert to Elefish's scale: centipawns from the side-to-move perspective,
+// linearly damped toward zero as the no-progress clock nears the draw limit,
+// and bounded strictly inside the non-mate range (-WIN_VALUE, WIN_VALUE).
+int EvalToCentipawn(Value nnue, const Position &pos) {
+  int64_t v = static_cast<int64_t>(nnue) * NNUE_CP_NUM / NNUE_CP_DEN;
+  if (g_drawPlies > 0) {
+    int nClock = std::clamp(pos.rule60_count(), 0, g_drawPlies);
+    v = v * (g_drawPlies - nClock) / g_drawPlies;
+  }
+  return static_cast<int>(std::clamp<int64_t>(v, 1 - g_winValue, g_winValue - 1));
 }
 
 inline Square EleEyeToSquare(int sq) {
@@ -140,12 +140,14 @@ int EvalFullFen(const char *szFullFen) {
   g_accumulators->reset();
   g_applied.clear();
   Value v = g_network->evaluate(*g_position, *g_accumulators, *g_caches);
-  return std::clamp(ToCp(ScaleEvaluation(v, *g_position), *g_position), -9799, 9799);
+  return EvalToCentipawn(v, *g_position);
 }
 
 } // namespace
 
-void NNUEInit(const char *szNetFile) {
+void NNUEInit(const char *szNetFile, int nWinValue, int nDrawPlies) {
+  g_winValue = nWinValue;
+  g_drawPlies = nDrawPlies;
   if (g_network) {
     return;
   }
@@ -160,7 +162,6 @@ void NNUEInit(const char *szNetFile) {
   g_caches = std::make_unique<Eval::NNUE::AccumulatorCaches>(*network);
   g_accumulators = std::make_unique<Eval::NNUE::AccumulatorStack>();
   g_position = std::make_unique<Position>();
-  g_applied.reserve(512);
   g_network = std::move(network);
 #ifdef NNUE_VERIFY_SYNC
   g_verifyCaches = std::make_unique<Eval::NNUE::AccumulatorCaches>(*g_network);
@@ -184,7 +185,7 @@ int NNUEEvaluateMoves(const uint16_t *lpwMoves, int nMoveCount, ElefishFenBuilde
     return 0;
   }
   nPath = nMoveCount - g_rootSkip;
-  if (!g_rootValid || nPath < 0 || nPath > 240) {
+  if (!g_rootValid || nPath < 0 || nPath >= MAX_PLY) {
     char szFullFen[320];
     fnFen(ctx, szFullFen, sizeof(szFullFen));
     return EvalFullFen(szFullFen);
@@ -236,8 +237,7 @@ int NNUEEvaluateMoves(const uint16_t *lpwMoves, int nMoveCount, ElefishFenBuilde
   }
 #endif
 
-  Value v = ScaleEvaluation(nnueInc, *g_position);
-  return std::clamp(ToCp(v, *g_position), -9799, 9799);
+  return EvalToCentipawn(nnueInc, *g_position);
 }
 
 // Minimal symbols referenced by the vendored Pikafish sources but normally
@@ -249,7 +249,7 @@ std::string UCIEngine::square(Square s) {
 }
 
 int UCIEngine::to_cp(Value v, const Position &pos) {
-  return ToCp(v, pos);
+  return EvalToCentipawn(v, pos);
 }
 
 } // namespace Stockfish

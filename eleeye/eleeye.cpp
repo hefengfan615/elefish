@@ -33,7 +33,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
 bool InputEof(void);
 #include "nnue.h"
 
-const int INTERRUPT_COUNT = 2048; // ËÑË÷Èô¸É½áµãºóµ÷ÓÃÖÐ¶Ï
+const int INTERRUPT_COUNT = 4096; // æœç´¢è‹¥å¹²ç»“ç‚¹åŽè°ƒç”¨ä¸­æ–­
 
 inline void PrintLn(const char *sz) {
   printf("%s\n", sz);
@@ -78,7 +78,7 @@ static void InitEngine(bool bUci) {
   PrintLn("option idle type combo var none var small var medium var large default none");
   PrintLn("option pruning type combo var none var small var medium var large default large");
   PrintLn("option randomness type combo var none var tiny var small var medium var large var huge default none");
-  NNUEInit(szNetFile);
+  NNUEInit(szNetFile, WIN_VALUE, DRAW_MOVES);
   PrintLn(bUci ? "uciok" : "ucciok");
 }
 
@@ -95,7 +95,7 @@ int main(void) {
   bool bUci = (Comm == UCCI_COMM_UCI);
   InitEngine(bUci);
 
-  // ÒÔÏÂÊÇ½ÓÊÕÖ¸ÁîºÍÌá¹©¶Ô²ßµÄÑ­»·Ìå
+  // ä»¥ä¸‹æ˜¯æŽ¥æ”¶æŒ‡ä»¤å’Œæä¾›å¯¹ç­–çš„å¾ªçŽ¯ä½“
   while (!Search.bQuit) {
 #ifdef __EMSCRIPTEN__
     if (InputEof()) {
@@ -143,12 +143,12 @@ int main(void) {
         break;
       case UCCI_OPTION_HASHSIZE:
         DelHash();
-        i = 19; // Ð¡ÓÚ1£¬·ÖÅä0.5MÖÃ»»±í
+        i = 19; // å°äºŽ1ï¼Œåˆ†é…0.5Mç½®æ¢è¡¨
         while (UcciComm.nSpin > 0) {
           UcciComm.nSpin /= 2;
           i ++;
         }
-        NewHash(MAX(i, 24)); // ×îÐ¡µÄÖÃ»»±íÉèÎª16M
+        NewHash(MAX(i, 24)); // æœ€å°çš„ç½®æ¢è¡¨è®¾ä¸º16M
         break;
       case UCCI_OPTION_IDLE:
         switch (UcciComm.Grade) {
@@ -221,16 +221,16 @@ int main(void) {
       case UCCI_GO_TIME_INCREMENT:
         Search.nGoMode = GO_MODE_TIMER;
         if (UcciComm.Go == UCCI_GO_TIME_MOVESTOGO) {
-          // ¶ÔÓÚÊ±¶ÎÖÆ£¬°ÑÊ£ÓàÊ±¼äÆ½¾ù·ÖÅäµ½Ã¿Ò»²½£¬×÷ÎªÊÊµ±Ê±ÏÞ¡£
-          // Ê£Óà²½Êý´Ó1µ½5£¬×î´óÊ±ÏÞÒÀ´ÎÊÇÊ£ÓàÊ±¼äµÄ100%¡¢90%¡¢80%¡¢70%ºÍ60%£¬5ÒÔÉÏ¶¼ÊÇ50%
+          // å¯¹äºŽæ—¶æ®µåˆ¶ï¼ŒæŠŠå‰©ä½™æ—¶é—´å¹³å‡åˆ†é…åˆ°æ¯ä¸€æ­¥ï¼Œä½œä¸ºé€‚å½“æ—¶é™ã€‚
+          // å‰©ä½™æ­¥æ•°ä»Ž1åˆ°5ï¼Œæœ€å¤§æ—¶é™ä¾æ¬¡æ˜¯å‰©ä½™æ—¶é—´çš„100%ã€90%ã€80%ã€70%å’Œ60%ï¼Œ5ä»¥ä¸Šéƒ½æ˜¯50%
           Search.nProperTimer = UcciComm.nTime / UcciComm.nMovesToGo;
           Search.nMaxTimer = UcciComm.nTime * MAX(5, 11 - UcciComm.nMovesToGo) / 10;
         } else {
-          // ¶ÔÓÚ¼ÓÊ±ÖÆ£¬¼ÙÉèÆå¾Ö»áÔÚ20»ØºÏÄÚ½áÊø£¬Ëã³öÆ½¾ùÃ¿Ò»²½µÄÊÊµ±Ê±ÏÞ£¬×î´óÊ±ÏÞÊÇÊ£ÓàÊ±¼äµÄÒ»°ë
+          // å¯¹äºŽåŠ æ—¶åˆ¶ï¼Œå‡è®¾æ£‹å±€ä¼šåœ¨20å›žåˆå†…ç»“æŸï¼Œç®—å‡ºå¹³å‡æ¯ä¸€æ­¥çš„é€‚å½“æ—¶é™ï¼Œæœ€å¤§æ—¶é™æ˜¯å‰©ä½™æ—¶é—´çš„ä¸€åŠ
           Search.nProperTimer = UcciComm.nTime / 20 + UcciComm.nIncrement;
           Search.nMaxTimer = UcciComm.nTime / 2;
         }
-        // Èç¹ûÊÇºóÌ¨Ë¼¿¼µÄÊ±¼ä·ÖÅä²ßÂÔ£¬ÄÇÃ´ÊÊµ±Ê±ÏÞÉèÎªÔ­À´µÄ1.25±¶
+        // å¦‚æžœæ˜¯åŽå°æ€è€ƒçš„æ—¶é—´åˆ†é…ç­–ç•¥ï¼Œé‚£ä¹ˆé€‚å½“æ—¶é™è®¾ä¸ºåŽŸæ¥çš„1.25å€
         Search.nProperTimer += (bPonderTime ? Search.nProperTimer / 4 : 0);
         Search.nMaxTimer = MIN(Search.nMaxTimer, Search.nProperTimer * 10);
         SearchMain(UCCI_MAX_DEPTH);
@@ -270,8 +270,8 @@ void elefish_go(int nDepth, int nMillis) {
   Search.bDraw = false;
   if (nMillis > 0) {
     Search.nGoMode = GO_MODE_MOVETIME;
-    Search.nProperTimer = MAX(1, nMillis);
-    Search.nMaxTimer = MAX(10, nMillis);
+    Search.nProperTimer = nMillis;
+    Search.nMaxTimer = nMillis;
     SearchMain(UCCI_MAX_DEPTH);
   } else {
     Search.nGoMode = GO_MODE_INFINITY;

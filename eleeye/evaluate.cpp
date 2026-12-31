@@ -10,13 +10,12 @@ The original ElephantEye handcrafted evaluation has been removed.
 #include "position.h"
 #include "nnue.h"
 
-static void BuildFullFen(void *ctx, char *buf, int bufSize) {
+void BuildNnueFen(void *ctx, char *buf, int bufSize) {
   const PositionStruct *pos = static_cast<const PositionStruct *>(ctx);
   char szFen[256];
-  int nRule60;
+  int nClock = MIN(DRAW_MOVES, MAX(0, -pos->LastMove().CptDrw));
   pos->ToFen(szFen);
-  nRule60 = MIN(120, MAX(0, -pos->LastMove().CptDrw));
-  snprintf(buf, bufSize, "%s - - %d 1", szFen, nRule60);
+  snprintf(buf, bufSize, "%s - - %d 1", szFen, nClock);
 }
 
 int PositionStruct::Evaluate(int vlAlpha, int vlBeta) const {
@@ -29,5 +28,5 @@ int PositionStruct::Evaluate(int vlAlpha, int vlBeta) const {
       wmvMoves[i] = rbsList[i + 1].mvs.wmv;
     }
   }
-  return NNUEEvaluateMoves(wmvMoves, nCount, BuildFullFen, const_cast<PositionStruct *>(this));
+  return NNUEEvaluateMoves(wmvMoves, nCount, BuildNnueFen, const_cast<PositionStruct *>(this));
 }
