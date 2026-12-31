@@ -1,0 +1,644 @@
+<html>
+  <head>
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+    <title>象棋小巫师</title>
+    <script type="text/javascript" src="position.js"></script>
+    <script type="text/javascript" src="cchess.js"></script>
+    <script type="text/javascript" src="engine.js"></script>
+    <script type="text/javascript" src="board.js"></script>
+    <style type="text/css"><!--
+body {
+  background: url(background.gif);
+}
+
+span.td {
+  display: inline-block;
+}
+
+div.label {
+  font-size: 14px;
+  padding:2px;
+}
+
+select {
+  font-size: 14px;
+  width: 108px;
+  padding:2px;
+}
+
+option {
+  font-size: 14px;
+}
+
+input.button {
+  font-size: 14px;
+  width: 108px;
+}
+
+label {
+  font-size: 14px;
+}
+
+/* 引擎加载遮罩：覆盖棋盘区域，转圈位于棋盘中央，加载完成前禁止下棋 */
+.loading-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 999;
+  background: rgba(255, 255, 255, 0.85);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  padding: 0 12px;
+  text-align: center;
+}
+.loading-spinner {
+  width: 50px;
+  height: 50px;
+  border: 4px solid #e0e0e0;
+  border-top-color: #1989fa;
+  border-radius: 50%;
+  animation: loading-spin 1s linear infinite;
+  margin-bottom: 16px;
+}
+@keyframes loading-spin {
+  to { transform: rotate(360deg); }
+}
+.loading-text {
+  font-size: 15px;
+  color: #333;
+}
+.loading-sub {
+  font-size: 12px;
+  color: #9c9c9c;
+  margin-top: 8px;
+}
+.loading-reload {
+  color: #1989fa;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+/* 思考信息（参考 xiangqiai 的思考细节样式） */
+.thinking-detail {
+  box-sizing: border-box;
+  border-radius: 5px;
+  box-shadow: 0 0 2px #7e7e7e;
+  background: #fff;
+  text-align: left;
+  overflow-y: scroll;
+  padding: 15px;
+  width: 521px;
+  height: 200px;
+  margin-top: 6px;
+  word-wrap: normal;
+  word-break: keep-all;
+}
+.thinking-detail .info {
+  padding-bottom: 10px;
+}
+.thinking-detail .info .brief {
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+.thinking-detail .pv {
+  font-size: 0.8rem;
+}
+.thinking-detail .message {
+  text-align: center;
+  font-size: 1.2rem;
+  padding: 10px 0;
+}
+.thinking-detail .empty-tip {
+  color: #9c9c9c;
+  text-align: center;
+  margin-top: 20px;
+  font-size: 0.8rem;
+}
+.advantage { color: #003ac2; }
+.disadvantage { color: #be0000; }
+.mate { color: #00a54d; }
+.mated { color: #cd9d00; }
+
+/* 页面布局：棋盘自适应屏幕，窄屏时侧栏移到棋盘下方 */
+#app {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 0 8px 12px;
+  flex-wrap: wrap;
+}
+#boardCol {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+#boardWrap {
+  position: relative;
+}
+#sideCol {
+  width: 120px;
+  text-align: left;
+}
+.side-group {
+  margin-bottom: 10px;
+}
+@media (max-width: 760px) {
+  #sideCol {
+    width: 100%;
+    max-width: 521px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 8px 14px;
+  }
+  .side-group {
+    margin-bottom: 0;
+  }
+  .thinking-detail {
+    padding: 10px;
+  }
+}
+
+    --></style>
+  </head>
+  <body>
+    <div style="text-align:center;font-size:28px;font-family:黑体">象棋小巫师</div>
+    <div style="text-align:center;font-size:12px;font-family:monospace;padding:0 8px" id="nnueStatus">Elefish WASM 引擎：等待加载…</div>
+    <div style="height:10px"></div>
+    <div id="app">
+      <div id="boardCol">
+        <div id="boardWrap">
+          <div id="container"></div>
+          <div id="loadingOverlay" class="loading-overlay">
+            <div class="loading-spinner"></div>
+            <div class="loading-text" id="loadingText">引擎加载中…</div>
+            <div class="loading-sub" id="loadingSub">首次加载需下载神经网络 pikafish.nnue，下载后永久缓存；引擎更新时只需下载最新 wasm</div>
+          </div>
+        </div>
+        <div id="engineInfo" class="thinking-detail">
+          <div id="infoList"></div>
+        </div>
+      </div>
+      <div id="sideCol">
+        <div class="side-group">
+          <div class="label">谁先走</div>
+          <div><select id="selMoveMode" size="3">
+            <option selected value="0">我先走</option>
+            <option value="1">电脑先走</option>
+            <option value="2">不用电脑</option>
+          </select></div>
+        </div>
+        <div class="side-group">
+          <div class="label">先走让子</div>
+          <div><select id="selHandicap" style="padding:0px">
+            <option selected value="0">不让子</option>
+            <option value="1">让左马</option>
+            <option value="2">让双马</option>
+            <option value="3">让九子</option>
+          </select></div>
+          <div style="padding-top:2px"><input type="button" class="button" value="重新开始" onclick="restart_click()"></div>
+          <div style="padding-top:2px"><input type="button" class="button" value="悔棋" onclick="retract_click()"></div>
+          <div style="padding-top:2px"><input type="button" class="button" value="提示" onclick="hint_click()"></div>
+          <div style="padding-top:2px"><input type="button" class="button" value="翻转棋盘" onclick="flip_click()"></div>
+        </div>
+        <div class="side-group">
+          <div class="label">电脑水平</div>
+          <div><select id="selLevel" size="3" onchange="level_change()">
+            <option selected value="0">入门</option>
+            <option selected value="1">业余</option>
+            <option selected value="2">专业</option>
+          </select></div>
+        </div>
+        <div class="side-group">
+          <div><input type="checkbox" class="checkbox" id="chkAnimated" checked onclick="board.animated = checked"><label for="chkAnimated">动画</label></input></div>
+          <div><input type="checkbox" class="checkbox" checked onclick="board.setSound(checked)"><label for="chkSound">音效</label></input></div>
+        </div>
+        <div class="side-group">
+          <div class="label">步骤</div>
+          <div><select id="selMoveList" size="10" style="font-family:宋体" onchange="moveList_change()">
+            <option selected value="0">=== 开始 ===</option>
+          </select></div>
+        </div>
+      </div>
+    </div>
+    <script type="text/javascript"><!--
+"use strict";
+
+var STARTUP_FEN = [
+  "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w",
+  "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKAB1R w",
+  "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/R1BAKAB1R w",
+  "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/9/1C5C1/9/RN2K2NR w",
+];
+
+function createOption(text, value, ie8) {
+  var opt = document.createElement("option");
+  opt.selected = true;
+  opt.value = value;
+  if (ie8) {
+    opt.text = text;
+  } else {
+    opt.innerHTML = text.replace(/ /g, "&nbsp;");
+  }
+  return opt;
+}
+
+var board = new Board(container, "images/", "sounds/");
+board.setSearch(16);
+
+// 棋盘自适应屏幕大小（保持原始比例，窄屏时侧栏换行到棋盘下方）
+function layoutBoard() {
+  var wrap = document.getElementById("boardWrap");
+  var info = document.getElementById("engineInfo");
+  var stacked = window.innerWidth <= 760;
+  var availW, availH;
+  if (stacked) {
+    availW = window.innerWidth - 16;
+    availH = window.innerHeight - 110;
+  } else {
+    availW = window.innerWidth - 120 - 12 - 24;
+    availH = window.innerHeight - 96 - 216;
+  }
+  var scale = Math.min(1, availW / BOARD_WIDTH, availH / BOARD_HEIGHT);
+  if (!(scale > 0.3)) {
+    scale = 0.3;
+  }
+  container.style.transform = "scale(" + scale + ")";
+  container.style.transformOrigin = "top left";
+  wrap.style.width = Math.round(BOARD_WIDTH * scale) + "px";
+  wrap.style.height = Math.round(BOARD_HEIGHT * scale) + "px";
+  info.style.width = Math.round(BOARD_WIDTH * scale) + "px";
+  info.style.height = (stacked ? 170 : 200) + "px";
+}
+window.addEventListener("resize", layoutBoard);
+layoutBoard();
+
+var PIECE_CN = {
+  8: "帅", 9: "仕", 10: "相", 11: "马", 12: "车", 13: "炮", 14: "兵",
+  16: "将", 17: "士", 18: "象", 19: "马", 20: "车", 21: "炮", 22: "卒"
+};
+var CN_NUM = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+var infoListEl = document.getElementById("infoList");
+var engineInfoEl = document.getElementById("engineInfo");
+var loadingOverlayEl = document.getElementById("loadingOverlay");
+var loadingTextEl = document.getElementById("loadingText");
+var loadingSubEl = document.getElementById("loadingSub");
+var engineReady = false;
+var lastInfoCn = "";
+
+// 引擎加载完成前在捕获阶段拦截棋盘点击（与全屏遮罩双重保险）
+container.addEventListener("click", function(e) {
+  if (!engineReady) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
+
+function moveDescription(pos, mv) {
+  if (!mv) {
+    return "-";
+  }
+  var pc = pos.squares[SRC(mv)];
+  var side = pc >= 16 ? "黑" : "红";
+  return side + (PIECE_CN[pc] || "?") + " " + move2Iccs(mv);
+}
+
+// 生成中文着法（如：炮二平五、马8进7）
+function move2Chinese(pos, mv) {
+  if (!mv) {
+    return "-";
+  }
+  var sqSrc = SRC(mv), sqDst = DST(mv);
+  var pc = pos.squares[sqSrc];
+  if (!pc) {
+    return move2Iccs(mv);
+  }
+  var red = pc < 16;
+  var x1 = FILE_X(sqSrc), y1 = RANK_Y(sqSrc);
+  var x2 = FILE_X(sqDst), y2 = RANK_Y(sqDst);
+  // 内部坐标 x/y 含边框：x 为 FILE_LEFT..FILE_RIGHT（3..11），y 为 RANK_TOP..RANK_BOTTOM（3..12）
+  function fileNo(x) {
+    return red ? 12 - x : x - 2;
+  }
+  function numChar(n) {
+    // 红方用中文数字（一至九），黑方用阿拉伯数字（1 至 9）
+    return red ? (CN_NUM[n] || ("" + n)) : ("" + n);
+  }
+  var name = PIECE_CN[pc] || "?";
+  var ys = [];
+  for (var y = RANK_TOP; y <= RANK_BOTTOM; y ++) {
+    if (pos.squares[COORD_XY(x1, y)] === pc) {
+      ys.push(y);
+    }
+  }
+  var prefix;
+  if (ys.length <= 1) {
+    prefix = name + numChar(fileNo(x1));
+  } else {
+    ys.sort(function(a, b) {
+      return red ? a - b : b - a;
+    });
+    var idx = ys.indexOf(y1);
+    var tag;
+    if (ys.length === 2) {
+      tag = idx === 0 ? "前" : "后";
+    } else if (ys.length === 3) {
+      tag = ["前", "中", "后"][idx];
+    } else {
+      tag = ["前", "二", "三", "四", "后"][idx] || (idx + 1) + "";
+    }
+    prefix = tag + name;
+  }
+  var suffix;
+  if (y1 === y2) {
+    suffix = "平" + numChar(fileNo(x2));
+  } else {
+    var forward = red ? (y2 < y1) : (y2 > y1);
+    var type = pc & 7;
+    // 仕/士、相/象、马：进/退写目标纵线；其余写步数
+    var fileTarget = (type === 1 || type === 2 || type === 3);
+    suffix = (forward ? "进" : "退") +
+        numChar(fileTarget ? fileNo(x2) : Math.abs(y2 - y1));
+  }
+  return prefix + suffix;
+}
+
+// 走子后调用：临时回退一步以取到源格棋子
+function move2ChineseAfterMove(pos, mv) {
+  pos.undoMakeMove();
+  var s = move2Chinese(pos, mv);
+  pos.makeMove(mv);
+  return s;
+}
+
+// 将整条 PV（所有后续招法）转为中文记谱：逐着推进，红黑双方分别使用各自棋子文字
+function pvToChinese(pos, pv) {
+  if (!pv || !pv.length) {
+    return "";
+  }
+  var out = [];
+  var made = 0;
+  for (var i = 0; i < pv.length; i ++) {
+    var mv = pv[i];
+    if (!pos.legalMove(mv)) {
+      break;
+    }
+    var cn = move2Chinese(pos, mv);
+    if (!pos.makeMove(mv)) {
+      break;
+    }
+    made ++;
+    out.push(cn);
+  }
+  while (made > 0) {
+    pos.undoMakeMove();
+    made --;
+  }
+  return out.join(" ");
+}
+
+function formatNps(nps) {
+  if (nps >= 1000000) {
+    return (nps / 1000000).toFixed(1) + "M";
+  }
+  if (nps >= 1000) {
+    return Math.round(nps / 1000) + "K";
+  }
+  return "" + nps;
+}
+
+function clearInfoPanel() {
+  infoListEl.innerHTML = "";
+}
+
+function appendInfoMessage(text, cls) {
+  var div = document.createElement("div");
+  div.className = cls || "message";
+  div.textContent = text;
+  infoListEl.appendChild(div);
+  engineInfoEl.scrollTop = engineInfoEl.scrollHeight;
+}
+
+function removePlaceholder() {
+  var tips = infoListEl.querySelectorAll(".empty-tip, .message");
+  for (var i = 0; i < tips.length; i ++) {
+    tips[i].parentNode.removeChild(tips[i]);
+  }
+}
+
+function resetInfoPanel() {
+  clearInfoPanel();
+  appendInfoMessage("暂无分析结果", "empty-tip");
+}
+
+board.onSearchStart = function() {
+  lastInfoCn = "";
+  clearInfoPanel();
+  appendInfoMessage("电脑正在思考…");
+};
+
+function renderInfoEntry(pos, info) {
+  removePlaceholder();
+  var redToMove = pos.sdPlayer === 0;
+  var sideLabel = redToMove ? "红分" : "黑分";
+  var cls, scoreText;
+  if (info.score > WIN_VALUE) {
+    cls = "mate";
+    scoreText = "绝杀（电脑胜）";
+  } else if (info.score < -WIN_VALUE) {
+    cls = "mated";
+    scoreText = "绝杀（电脑负）";
+  } else {
+    cls = info.score >= 0 ? "advantage" : "disadvantage";
+    scoreText = (info.score > 0 ? "+" : "") + info.score;
+  }
+  var cn = move2Chinese(pos, info.move);
+  var pvText = pvToChinese(pos, info.pv);
+  if (!pvText) {
+    pvText = cn;
+  }
+  var div = document.createElement("div");
+  div.className = "info " + cls;
+  var brief = document.createElement("div");
+  brief.className = "brief";
+  brief.textContent = "深度: " + info.depth + " " + sideLabel + ": " + scoreText +
+      " 耗时: " + (info.millis / 1000).toFixed(1) + "s NPS: " + formatNps(info.nps) +
+      " 节点: " + info.nodes;
+  var pv = document.createElement("div");
+  pv.className = "pv";
+  pv.textContent = pvText;
+  div.appendChild(brief);
+  div.appendChild(pv);
+  infoListEl.appendChild(div);
+  engineInfoEl.scrollTop = engineInfoEl.scrollHeight;
+  return cn;
+}
+
+board.onInfo = function(info) {
+  lastInfoCn = renderInfoEntry(board.pos, info);
+};
+
+board.onSearchDone = function(mv, desc, hadInfo) {
+  if (!hadInfo) {
+    clearInfoPanel();
+    appendInfoMessage("开局库着法：" + move2ChineseAfterMove(board.pos, mv));
+  }
+};
+resetInfoPanel();
+
+// Elefish WASM + Pikafish NNUE 引擎握手：
+// NNUE 从站点单独下载并永久缓存；wasm 更新时在线只下载最新引擎文件。
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").catch(function(err) {
+    console.warn("service worker register failed", err);
+  });
+}
+WasmEngine.init(function(msg) {
+  if (msg.type === "progress") {
+    if (msg.cached) {
+      loadingTextEl.textContent = "正在读取缓存的神经网络…";
+      nnueStatusEl.textContent = "Elefish WASM 引擎：已读取浏览器缓存中的 NNUE";
+    } else if (msg.total > 0) {
+      var pct = (msg.loaded * 100 / msg.total).toFixed(1);
+      loadingTextEl.textContent = "神经网络加载中 " + pct + "%";
+      nnueStatusEl.textContent = "Elefish WASM 引擎：首次下载 pikafish.nnue " + pct +
+          "%（下载后永久缓存）";
+      loadingSubEl.textContent = "首次加载速度可能较慢，请耐心等待（下载后会永久缓存在浏览器中）";
+    } else {
+      loadingTextEl.textContent = "神经网络加载中…（已下载 " +
+          Math.floor(msg.loaded / 1048576) + " MiB）";
+    }
+  } else if (msg.type === "status") {
+    loadingTextEl.textContent = msg.message || "引擎加载中…";
+    nnueStatusEl.textContent = "Elefish WASM 引擎：" + (msg.message || "加载中…");
+  }
+}).then(function(info) {
+  console.log(info && info.message ? info.message : "engine ready");
+  nnueStatusEl.textContent = "Elefish WASM 引擎已就绪" +
+      (info && info.message ? " · " + info.message : "");
+  engineReady = true;
+  loadingOverlayEl.style.display = "none";
+}).catch(function(err) {
+  var msg = err && err.message ? err.message : ("" + err);
+  nnueStatusEl.textContent = "引擎加载失败：" + msg;
+  loadingTextEl.textContent = "引擎加载失败：" + msg;
+  loadingSubEl.innerHTML = "请检查网络后 <span class=\"loading-reload\" onclick=\"location.reload()\">点我重新加载</span>";
+});
+board.millis = 10;
+board.computer = 1;
+board.onAddMove = function() {
+  var counter = (board.pos.mvList.length >> 1);
+  var space = (counter > 99 ? "    " : "   ");
+  counter = (counter > 9 ? "" : " ") + counter + ".";
+  var text = (board.pos.sdPlayer == 0 ? space : counter) + move2Iccs(board.mvLast);
+  var value = "" + board.mvLast;
+  try {
+    selMoveList.add(createOption(text, value, false));
+  } catch (e) {
+    selMoveList.add(createOption(text, value, true));
+  }
+  selMoveList.scrollTop = selMoveList.scrollHeight;
+};
+
+function level_change() {
+  board.millis = Math.pow(10, selLevel.selectedIndex + 1);
+}
+
+var hintSearching = false;
+
+function flip_click() {
+  board.toggleFlip();
+}
+
+function hint_click() {
+  if (!engineReady || hintSearching || board.busy || board.result != RESULT_UNKNOWN) {
+    return;
+  }
+  if (board.computer >= 0 && board.computerMove()) {
+    clearInfoPanel();
+    appendInfoMessage("请等待电脑走完再使用提示", "empty-tip");
+    return;
+  }
+  var pos = new Position();
+  pos.fromFen(board.pos.toFen());
+  var search = new Search(pos, 16);
+  var startLen = board.pos.mvList.length;
+  hintSearching = true;
+  board.busy = true;
+  clearInfoPanel();
+  appendInfoMessage("正在计算提示…");
+  search.searchMainAsync(14, 800, function(info) {
+    renderInfoEntry(pos, info);
+  }, function(mv) {
+    hintSearching = false;
+    board.busy = false;
+    if (board.pos.mvList.length !== startLen || !mv) {
+      return;
+    }
+    board.setHint(mv);
+    clearInfoPanel();
+    appendInfoMessage("提示着法：" + move2Chinese(board.pos, mv));
+  });
+}
+
+function restart_click() {
+  if (!engineReady || board.busy) {
+    return;
+  }
+  selMoveList.options.length = 1;
+  selMoveList.selectedIndex = 0;
+  board.computer = 1 - selMoveMode.selectedIndex;
+  board.restart(STARTUP_FEN[selHandicap.selectedIndex]);
+  if (!board.busy) {
+    resetInfoPanel();
+  }
+}
+
+function retract_click() {
+  if (!engineReady || board.busy) {
+    return;
+  }
+  for (var i = board.pos.mvList.length; i < selMoveList.options.length; i ++) {
+    board.pos.makeMove(parseInt(selMoveList.options[i].value));
+  }
+  board.retract();
+  selMoveList.options.length = board.pos.mvList.length;
+  selMoveList.selectedIndex = selMoveList.options.length - 1;
+  if (!board.busy) {
+    resetInfoPanel();
+  }
+}
+
+function moveList_change() {
+  if (!engineReady) {
+    return;
+  }
+  if (board.result == RESULT_UNKNOWN) {
+    selMoveList.selectedIndex = selMoveList.options.length - 1;
+    return;
+  }
+  var from = board.pos.mvList.length;
+  var to = selMoveList.selectedIndex;
+  if (from == to + 1) {
+    return;
+  }
+  if (from > to + 1) {
+    for (var i = to + 1; i < from; i ++) {
+      board.pos.undoMakeMove();
+    }
+  } else {
+    for (var i = from; i <= to; i ++) {
+      board.pos.makeMove(parseInt(selMoveList.options[i].value));
+    }
+  }
+  board.flushBoard();
+}
+    --></script>
+  </body>
+</html>
