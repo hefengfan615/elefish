@@ -494,6 +494,7 @@ resetInfoPanel();
 
 // Elefish WASM + Pikafish NNUE 引擎握手：
 // NNUE 从站点单独下载并永久缓存；wasm 更新时在线只下载最新引擎文件。
+var nnueStatusEl = document.getElementById("nnueStatus");
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js").catch(function(err) {
     console.warn("service worker register failed", err);
@@ -520,10 +521,10 @@ WasmEngine.init(function(msg) {
   }
 }).then(function(info) {
   console.log(info && info.message ? info.message : "engine ready");
-  nnueStatusEl.textContent = "Elefish WASM 引擎已就绪" +
-      (info && info.message ? " · " + info.message : "");
   engineReady = true;
   loadingOverlayEl.style.display = "none";
+  nnueStatusEl.textContent = "Elefish WASM 引擎已就绪" +
+      (info && info.message ? " · " + info.message : "");
 }).catch(function(err) {
   var msg = err && err.message ? err.message : ("" + err);
   nnueStatusEl.textContent = "引擎加载失败：" + msg;
