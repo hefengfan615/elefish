@@ -64,6 +64,8 @@ UcciCommEnum BootLine(void) {
   }
   if (StrEqv(szLineStr, "ucci")) {
     return UCCI_COMM_UCCI;
+  } else if (StrEqv(szLineStr, "uci")) {
+    return UCCI_COMM_UCI;
   } else {
     return UCCI_COMM_UNKNOWN;
   }
@@ -317,6 +319,9 @@ UcciCommEnum IdleLine(UcciCommStruct &UcciComm, bool bDebug) {
     } else if (StrEqvSkip(lp, "nodes ")) {
       UcciComm.Go = UCCI_GO_NODES;
       UcciComm.nDepth = Str2Digit(lp, 0, 2000000000);
+    } else if (StrEqvSkip(lp, "movetime ")) {
+      UcciComm.nTime = Str2Digit(lp, 0, 2000000000);
+      bGoTime = true;
     } else if (StrEqvSkip(lp, "time ")) {
       UcciComm.nTime = Str2Digit(lp, 0, 2000000000);
       bGoTime = true;

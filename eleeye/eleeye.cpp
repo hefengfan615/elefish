@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
 #include "position.h"
 #include "hash.h"
 #include "search.h"
+#include "nnue.h"
 
 const int INTERRUPT_COUNT = 4096; // 搜索若干结点后调用中断
 
@@ -42,10 +43,14 @@ int main(void) {
   UcciCommStruct UcciComm;
   PositionStruct posProbe;
 
-  if (BootLine() != UCCI_COMM_UCCI) {
+  UcciCommEnum Comm;
+  Comm = BootLine();
+  if (Comm != UCCI_COMM_UCCI && Comm != UCCI_COMM_UCI) {
     return 0;
   }
-  LocatePath(Search.szBookFile, "BOOK.DAT");
+  bool bUci = (Comm == UCCI_COMM_UCI);
+  char szNetFile[1024];
+  LocatePath(szNetFile, "pikafish.nnue");
   bPonderTime = false;
   PreGenInit();
   NewHash(24); // 24=16MB, 25=32MB, 26=64MB, ...
@@ -54,32 +59,29 @@ int main(void) {
   Search.pos.PreEvaluate();
   Search.nBanMoves = 0;
   Search.bQuit = Search.bBatch = Search.bDebug = false;
-  Search.bUseHash = Search.bUseBook = Search.bNullMove = Search.bKnowledge = true;
+  Search.bUseHash = Search.bNullMove = true;
+  Search.bUseBook = Search.bKnowledge = false;
+  Search.bUci = bUci;
   Search.bIdle = false;
   Search.nCountMask = INTERRUPT_COUNT - 1;
   Search.nRandomMask = 0;
   Search.rc4Random.InitRand();
-  PrintLn("id name ElephantEye");
-  PrintLn("id version 3.31");
-  PrintLn("id copyright 2004-2016 www.xqbase.com");
-  PrintLn("id author ElephantEye Development Team");
-  PrintLn("id user ElephantEye Test Team");
+  PrintLn("id name Elefish");
+  PrintLn("id version 1.0");
+  PrintLn("id author Elefish (ElephantEye + Pikafish NNUE)");
   PrintLn("option usemillisec type check default true");
   PrintLn("option promotion type check default false");
   PrintLn("option batch type check default false");
   PrintLn("option debug type check default false");
   PrintLn("option ponder type check default false");
   PrintLn("option usehash type check default true");
-  PrintLn("option usebook type check default true");
-  printf("option bookfiles type string default %s\n", Search.szBookFile);
-  fflush(stdout);
   PrintLn("option hashsize type spin min 16 max 1024 default 16");
   PrintLn("option idle type combo var none var small var medium var large default none");
   PrintLn("option pruning type combo var none var small var medium var large default large");
-  PrintLn("option knowledge type combo var none var small var medium var large default large");
   PrintLn("option randomness type combo var none var tiny var small var medium var large var huge default none");
   PrintLn("option newgame type button");
-  PrintLn("ucciok");
+  NNUEInit(szNetFile);
+  PrintLn(bUci ? "uciok" : "ucciok");
 
   // 以下是接收指令和提供对策的循环体
   while (!Search.bQuit) {
@@ -119,16 +121,6 @@ int main(void) {
       case UCCI_OPTION_USEHASH:
         Search.bUseHash = UcciComm.bCheck;
         break;
-      case UCCI_OPTION_USEBOOK:
-        Search.bUseBook = UcciComm.bCheck;
-        break;
-      case UCCI_OPTION_BOOKFILES:
-        if (AbsolutePath(UcciComm.szOption)) {
-          strcpy(Search.szBookFile, UcciComm.szOption);
-        } else {
-          LocatePath(Search.szBookFile, UcciComm.szOption);
-        }
-        break;
       case UCCI_OPTION_HASHSIZE:
         DelHash();
         i = 19; // 小于1，分配0.5M置换表
@@ -162,9 +154,6 @@ int main(void) {
         break;
       case UCCI_OPTION_PRUNING:
         Search.bNullMove = (UcciComm.Grade != UCCI_GRADE_NONE);
-        break;
-      case UCCI_OPTION_KNOWLEDGE:
-        Search.bKnowledge = (UcciComm.Grade != UCCI_GRADE_NONE);
         break;
       case UCCI_OPTION_RANDOMNESS:
         switch (UcciComm.Grade) {

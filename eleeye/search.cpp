@@ -29,7 +29,6 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
 #include "hash.h"
 #ifndef CCHESS_A3800
   #include "ucci.h"
-  #include "book.h"
 #endif
 #include "movesort.h"
 #include "search.h"
@@ -173,7 +172,11 @@ static void PopPvLine(int nDepth = 0, int vl = 0) {
     // 达到需要输出的深度，那么以后不必再输出
     Search2.nPopDepth = Search2.vlPopValue = 0;
   }
-  printf("info depth %d score %d pv", nDepth, vl);
+  if (Search.bUci) {
+    printf("info depth %d score cp %d pv", nDepth, vl);
+  } else {
+    printf("info depth %d score %d pv", nDepth, vl);
+  }
   lpwmv = Search2.wmvPvLine;
   while (*lpwmv != 0) {
     dwMoveStr = MOVE_COORD(*lpwmv);
@@ -213,7 +216,7 @@ static int HarmlessPruning(const PositionStruct &pos, int vlBeta) {
 // 调整型局面评价函数
 inline int Evaluate(const PositionStruct &pos, int vlAlpha, int vlBeta) {
   int vl;
-  vl = Search.bKnowledge ? pos.Evaluate(vlAlpha, vlBeta) : pos.Material();
+  vl = pos.Evaluate(vlAlpha, vlBeta);
   return vl == pos.DrawValue() ? vl - 1 : vl;
 }
 
@@ -674,9 +677,7 @@ void SearchMain(int nDepth) {
   int nCurrTimer, nLimitTimer, nLimitNodes;
   bool bUnique;
 #ifndef CCHESS_A3800
-  int nBookMoves;
   uint32_t dwMoveStr;
-  BookStruct bks[MAX_GEN_MOVES];
 #endif
   // 主搜索例程包括以下几个步骤：
 
@@ -689,49 +690,6 @@ void SearchMain(int nDepth) {
     return;    
   }
 
-#ifndef CCHESS_A3800
-  // 2. 从开局库中搜索着法
-  if (Search.bUseBook) {
-    // a. 获取开局库中的所有走法
-    nBookMoves = GetBookMoves(Search.pos, Search.szBookFile, bks);
-    if (nBookMoves > 0) {
-      vl = 0;
-      for (i = 0; i < nBookMoves; i ++) {
-        vl += bks[i].wvl;
-        dwMoveStr = MOVE_COORD(bks[i].wmv);
-        printf("info depth 0 score %d pv %.4s\n", bks[i].wvl, (const char *) &dwMoveStr);
-        fflush(stdout);
-      }
-      // b. 根据权重随机选择一个走法
-      vl = Search.rc4Random.NextLong() % (uint32_t) vl;
-      for (i = 0; i < nBookMoves; i ++) {
-        vl -= bks[i].wvl;
-        if (vl < 0) {
-          break;
-        }
-      }
-      __ASSERT(vl < 0);
-      __ASSERT(i < nBookMoves);
-      // c. 如果开局库中的着法够成循环局面，那么不走这个着法
-      Search.pos.MakeMove(bks[i].wmv);
-      if (Search.pos.RepStatus(3) == 0) {
-        dwMoveStr = MOVE_COORD(bks[i].wmv);
-        printf("bestmove %.4s", (const char *) &dwMoveStr);
-        // d. 给出后台思考的着法(开局库中第一个即权重最大的后续着法)
-        nBookMoves = GetBookMoves(Search.pos, Search.szBookFile, bks);
-        Search.pos.UndoMakeMove();
-        if (nBookMoves > 0) {
-          dwMoveStr = MOVE_COORD(bks[0].wmv);
-          printf(" ponder %.4s", (const char *) &dwMoveStr);
-        }
-        printf("\n");
-        fflush(stdout);
-        return;
-      }
-      Search.pos.UndoMakeMove();
-    }
-  }
-#endif
 
   // 3. 如果深度为零则返回静态搜索值
   if (nDepth == 0) {
