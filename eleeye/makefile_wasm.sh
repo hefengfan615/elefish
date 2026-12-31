@@ -1,26 +1,28 @@
 #!/bin/sh
-# Build Elefish as WebAssembly (Node.js target) with the Pikafish NNUE
-# network loaded separately from wasm/pikafish.nnue.
+# Build Elefish as WebAssembly for the browser Web Worker (and Node tests),
+# with the Pikafish NNUE network loaded separately from /pikafish.nnue.
 set -e
 cd "$(dirname "$0")"
 
 OUT_DIR="${1:-../wasm}"
 mkdir -p "$OUT_DIR"
 
-CXXFLAGS="-O2 -std=c++17 -DNDEBUG -fno-exceptions -pthread -msimd128 \
+CXXFLAGS="-O3 -std=c++17 -DNDEBUG -fno-exceptions -msimd128 \
 -msse -msse2 -mssse3 -msse4.1 \
--DUSE_POPCNT -DUSE_SLOPPY_ATOMICS -DUSE_SSE41 -DUSE_SSSE3 -DUSE_SSE2 \
--DIS_64BIT -DARCH=wasm32"
+-DUSE_POPCNT -DUSE_SSE41 -DUSE_SSSE3 -DUSE_SSE2 \
+-DIS_64BIT -DARCH=wasm32 -DELEFISH_BROWSER"
 
-LDFLAGS="-pthread \
--sENVIRONMENT=node \
--sNODERAWFS=1 \
+LDFLAGS="-sENVIRONMENT=web,worker,node \
+-sMODULARIZE=1 \
+-sEXPORT_NAME=createElefish \
+-sINVOKE_RUN=0 \
 -sFORCE_FILESYSTEM=1 \
 -sALLOW_MEMORY_GROWTH=1 \
 -sINITIAL_MEMORY=256MB \
 -sMAXIMUM_MEMORY=2147483648 \
 -sSTACK_SIZE=5MB \
--sEXIT_RUNTIME=1"
+-sEXPORTED_FUNCTIONS=_elefish_init,_elefish_set_position,_elefish_go \
+-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,FS"
 
 PIKAFISH_SRC="pikafish_nnue/bitboard.cpp
 pikafish_nnue/attacks.cpp

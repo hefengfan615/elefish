@@ -40,17 +40,7 @@ inline void PrintLn(const char *sz) {
   fflush(stdout);
 }
 
-int main(void) {
-  int i;
-  bool bPonderTime;
-  UcciCommStruct UcciComm;
-
-  UcciCommEnum Comm;
-  Comm = BootLine();
-  if (Comm != UCCI_COMM_UCCI && Comm != UCCI_COMM_UCI) {
-    return 0;
-  }
-  bool bUci = (Comm == UCCI_COMM_UCI);
+static void InitEngine(bool bUci) {
   char szNetFile[1024];
   const char *lpEvalFile = getenv("ELEFISH_NNUE");
   if (lpEvalFile != NULL && lpEvalFile[0] != '\0') {
@@ -62,7 +52,6 @@ int main(void) {
     LocatePath(szNetFile, "pikafish.nnue");
 #endif
   }
-  bPonderTime = false;
   PreGenInit();
   NewHash(24); // 24=16MB, 25=32MB, 26=64MB, ...
   Search.pos.FromFen(cszStartFen);
@@ -91,6 +80,20 @@ int main(void) {
   PrintLn("option randomness type combo var none var tiny var small var medium var large var huge default none");
   NNUEInit(szNetFile);
   PrintLn(bUci ? "uciok" : "ucciok");
+}
+
+int main(void) {
+  int i;
+  bool bPonderTime;
+  UcciCommStruct UcciComm;
+
+  UcciCommEnum Comm;
+  Comm = BootLine();
+  if (Comm != UCCI_COMM_UCCI && Comm != UCCI_COMM_UCI) {
+    return 0;
+  }
+  bool bUci = (Comm == UCCI_COMM_UCI);
+  InitEngine(bUci);
 
   // 以下是接收指令和提供对策的循环体
   while (!Search.bQuit) {
@@ -244,3 +247,35 @@ int main(void) {
   PrintLn("bye");
   return 0;
 }
+
+#ifdef ELEFISH_BROWSER
+extern "C" {
+
+void elefish_init(void) {
+  InitEngine(true);
+}
+
+void elefish_set_position(const char *szFen) {
+  Search.pos.FromFen(szFen);
+  Search.pos.nDistance = 0;
+  Search.pos.PreEvaluate();
+  Search.nBanMoves = 0;
+}
+
+void elefish_go(int nDepth, int nMillis) {
+  Search.bPonder = false;
+  Search.bDraw = false;
+  if (nMillis > 0) {
+    Search.nGoMode = GO_MODE_TIMER;
+    Search.nProperTimer = MAX(1, nMillis);
+    Search.nMaxTimer = MAX(1, nMillis);
+    SearchMain(UCCI_MAX_DEPTH);
+  } else {
+    Search.nGoMode = GO_MODE_INFINITY;
+    Search.nNodes = 0;
+    SearchMain(MIN(MAX(1, nDepth), UCCI_MAX_DEPTH));
+  }
+}
+
+} // extern "C"
+#endif
