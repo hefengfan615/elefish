@@ -55,13 +55,20 @@ function handleLine(line) {
   }
 }
 
+// Emscripten's Module.print is invoked once per line (without the trailing
+// newline), so process each callback directly as a complete line. If a chunk
+// contains embedded newlines, split it first.
 function onPrint(text) {
-  outBuf += text;
-  var idx;
-  while ((idx = outBuf.indexOf("\n")) >= 0) {
-    var line = outBuf.slice(0, idx);
-    outBuf = outBuf.slice(idx + 1);
-    handleLine(line);
+  var s = String(text);
+  if (s.indexOf("\n") >= 0) {
+    var parts = s.split("\n");
+    for (var i = 0; i < parts.length; i ++) {
+      if (parts[i].length > 0) {
+        handleLine(parts[i]);
+      }
+    }
+  } else if (s.length > 0) {
+    handleLine(s);
   }
 }
 

@@ -523,8 +523,7 @@ WasmEngine.init(function(msg) {
   console.log(info && info.message ? info.message : "engine ready");
   engineReady = true;
   loadingOverlayEl.style.display = "none";
-  nnueStatusEl.textContent = "Elefish WASM 引擎已就绪" +
-      (info && info.message ? " · " + info.message : "");
+  nnueStatusEl.textContent = "Elefish WASM 引擎已就绪";
 }).catch(function(err) {
   var msg = err && err.message ? err.message : ("" + err);
   nnueStatusEl.textContent = "引擎加载失败：" + msg;

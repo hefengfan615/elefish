@@ -353,6 +353,11 @@ Board.prototype.response = function() {
     }
   };
   var onDone = function(mv) {
+    if (!mv) {
+      this_.thinking.style.visibility = "hidden";
+      this_.busy = false;
+      return;
+    }
     var desc = "";
     if (typeof moveDescription == "function") {
       desc = moveDescription(this_.pos, mv);
