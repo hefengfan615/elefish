@@ -46,13 +46,17 @@ struct RootItem {
 };
 
 static RootItem s_rootItems[MAX_GEN_MOVES];
+static RootItem s_rootPass[MAX_GEN_MOVES];
 static int s_lmrTable[LIMIT_DEPTH][LIMIT_DEPTH];
 
 // Late move reduction parameters, selected by fixed-time average depth and
 // fixed-depth node-count benchmarks on balanced opening/middlegame positions.
 const int LMR_MIN_DEPTH = 2;       // remaining child depth required for reduction
 const int CENTIPAWN_PER_PAWN = 100; // score unit: one pawn is 100 centipawns
-const int RFP_MAX_DEPTH = NULL_DEPTH + 1;
+// Initial half-width of the root aspiration window (half a pawn).
+const int ASP_INIT_DELTA = CENTIPAWN_PER_PAWN / 2;
+// Reverse futility pruning up to 4 plies (validated by depth/time benchmarks).
+const int RFP_MAX_DEPTH = UNCHANGED_DEPTH;
 const int RFP_MARGIN_PER_PLY = CENTIPAWN_PER_PAWN;
 // Delta pruning margin on top of the captured piece value in quiescence search.
 const int Q_DELTA_MARGIN = CENTIPAWN_PER_PAWN;
@@ -436,6 +440,10 @@ static int SearchCut(int vlBeta, int nDepth, bool bNoNull = false) {
     }
   }
 
+  // Shallow futility pruning reuses the static evaluation already computed
+  // above (costing no extra NNUE calls) and only skips quiet non-check moves
+  // in the final move-sorting phase whose static score is well below alpha.
+  bool bFut = (!bInCheck && !bNoNull && nDepth <= NULL_DEPTH && bHasStatic);
   if (bInCheck) {
     mvEvade = MoveSort.InitEvade(Search.pos, mvHash, Search2.wmvKiller[Search.pos.nDistance]);
   } else {
@@ -450,6 +458,15 @@ static int SearchCut(int vlBeta, int nDepth, bool bNoNull = false) {
     if (Search.pos.MakeMove(mv)) {
       nSearched ++;
       bCheck = (Search.pos.LastMove().ChkChs > 0);
+      if (bFut && !bCap && !bCheck && MoveSort.nPhase == PHASE_REST &&
+          vlBest > -WIN_VALUE && vlBest < WIN_VALUE &&
+          vlStatic + 2 * CENTIPAWN_PER_PAWN < vlBest) {
+        Search.pos.UndoMakeMove();
+        if (Search2.bStop) {
+          return vlBest;
+        }
+        continue;
+      }
       nNewDepth = (mvEvade != 0 ? nDepth : nDepth - 1);
 
       // Late move reductions only in MoveSort's final quiet phase (after hash
@@ -617,12 +634,12 @@ static int SearchPV(int vlAlpha, int vlBeta, int nDepth, uint16_t *lpwmvPvLine) 
   }
 }
 
-static int SearchRoot(int nDepth, RootItem *items, int nCount) {
+static int SearchRoot(int nDepth, RootItem *items, int nCount, int vlAlpha, int vlBeta) {
   int nNewDepth, nSearchDepth, vlBest, vl, mv, rIdx;
   bool bCap, bCheck;
   uint16_t wmvPvLine[LIMIT_DEPTH + 2];
 
-  vlBest = -MATE_VALUE;
+  vlBest = vlAlpha;
   for (rIdx = 0; rIdx < nCount; rIdx ++) {
     mv = items[rIdx].mv;
     bCap = (Search.pos.ucpcSquares[DST(mv)] != 0);
@@ -634,22 +651,18 @@ static int SearchRoot(int nDepth, RootItem *items, int nCount) {
     nNewDepth = nDepth - 1;
 
     if (rIdx == 0) {
-      vl = -SearchPV(-MATE_VALUE, MATE_VALUE, nNewDepth, wmvPvLine);
+      vl = -SearchPV(-vlBeta, -vlAlpha, nNewDepth, wmvPvLine);
     } else {
       nSearchDepth = nNewDepth;
       if (!bCap && !bCheck) {
         LmrDepth(nNewDepth, rIdx + 1, nSearchDepth);
       }
-      if (nSearchDepth < nNewDepth) {
-        vl = -SearchCut(-vlBest, nSearchDepth);
-        if (!Search2.bStop && vl > vlBest) {
-          vl = -SearchCut(-vlBest, nNewDepth);
-        }
-      } else {
-        vl = -SearchCut(-vlBest, nNewDepth);
+      vl = -SearchCut(-vlAlpha, nSearchDepth);
+      if (!Search2.bStop && vl > vlAlpha && nSearchDepth < nNewDepth) {
+        vl = -SearchCut(-vlAlpha, nNewDepth);
       }
-      if (!Search2.bStop && vl > vlBest) {
-        vl = -SearchPV(-MATE_VALUE, -vlBest, nNewDepth, wmvPvLine);
+      if (!Search2.bStop && vl > vlAlpha && vl < vlBeta) {
+        vl = -SearchPV(-vlBeta, -vlAlpha, nNewDepth, wmvPvLine);
       }
     }
     Search.pos.UndoMakeMove();
@@ -665,6 +678,9 @@ static int SearchRoot(int nDepth, RootItem *items, int nCount) {
         vlBest += (Search.rc4Random.NextLong() & Search.nRandomMask) -
             (Search.rc4Random.NextLong() & Search.nRandomMask);
         vlBest = (vlBest == Search.pos.DrawValue() ? vlBest - 1 : vlBest);
+      }
+      if (vl > vlAlpha) {
+        vlAlpha = vl;
       }
     }
   }
@@ -768,11 +784,45 @@ void SearchMain(int nDepth) {
 
     SortRootItems(nRootCount);
     memcpy(wmvSavedPv, Search2.wmvPvLine, sizeof(wmvSavedPv));
-    Search2.wmvPvLine[0] = 0;
-    Search2.nSelDepth = 0;
 
-    vl = SearchRoot(i, s_rootItems, nRootCount);
-    if (Search2.bStop) {
+    // Aspiration window centered on the previous iteration's score. Each pass
+    // searches a copy of the root list so an interrupted re-search never
+    // overwrites the last fully completed depth's ordering or scores.
+    int aspAlpha = -MATE_VALUE, aspBeta = MATE_VALUE, aspDelta = ASP_INIT_DELTA;
+    if (i >= UNCHANGED_DEPTH && vlLast > -WIN_VALUE && vlLast < WIN_VALUE) {
+      aspAlpha = MAX(-MATE_VALUE, vlLast - aspDelta);
+      aspBeta = MIN(MATE_VALUE, vlLast + aspDelta);
+    }
+
+    bool bPassOk = false;
+    for (;;) {
+      if (!Search.bPonder && Search.nGoMode == GO_MODE_MOVETIME &&
+          (int) (GetTime() - Search2.llTime) >= Search.nMaxTimer) {
+        break;
+      }
+      memcpy(s_rootPass, s_rootItems, nRootCount * sizeof(RootItem));
+      Search2.wmvPvLine[0] = 0;
+      Search2.nSelDepth = 0;
+
+      vl = SearchRoot(i, s_rootPass, nRootCount, aspAlpha, aspBeta);
+      if (Search2.bStop) {
+        break;
+      }
+      if (vl <= aspAlpha && aspAlpha > -MATE_VALUE) {
+        aspAlpha = MAX(-MATE_VALUE, aspAlpha - aspDelta);
+        aspDelta *= 2;
+        continue;
+      }
+      if (vl >= aspBeta && aspBeta < MATE_VALUE) {
+        aspBeta = MIN(MATE_VALUE, aspBeta + aspDelta);
+        aspDelta *= 2;
+        continue;
+      }
+      bPassOk = true;
+      break;
+    }
+
+    if (!bPassOk || Search2.bStop) {
       if (nCompletedDepth > 0) {
         memcpy(Search2.wmvPvLine, wmvSavedPv, sizeof(wmvSavedPv));
       } else if (Search2.wmvPvLine[0] == 0) {
@@ -782,6 +832,7 @@ void SearchMain(int nDepth) {
       break;
     }
 
+    memcpy(s_rootItems, s_rootPass, nRootCount * sizeof(RootItem));
     nCompletedDepth = i;
     vlLast = vl;
     for (r = 0; r < nRootCount; r ++) {

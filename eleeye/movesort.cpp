@@ -133,7 +133,7 @@ int MoveSortStruct::NextFull(const PositionStruct &pos) {
 
   // 2. MVV(LVA)启发，可能要循环若干次；
   case PHASE_GOODCAP:
-    if (nMoveIndex < nMoveNum && mvs[nMoveIndex].wvl > 1) {
+    if (nMoveIndex < nMoveNum && mvs[nMoveIndex].wvl > 0) {
       // 注意：MVV(LVA)值不超过1，则说明吃子不是直接能获得优势的，这些着法将留在以后搜索
       nMoveIndex ++;
       __ASSERT_PIECE(pos.ucpcSquares[DST(mvs[nMoveIndex - 1].wmv)]);
