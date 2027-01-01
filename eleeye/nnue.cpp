@@ -25,6 +25,7 @@ the Free Software Foundation, either version 3 of the License, or
 #include "pikafish_nnue/nnue/network.h"
 #include "pikafish_nnue/nnue/nnue_accumulator.h"
 #include "nnue.h"
+#include "position.h"
 
 using namespace Stockfish;
 
@@ -45,7 +46,8 @@ int g_winValue = 0;
 int g_drawPlies = 0;
 bool g_rootValid = false;
 int g_rootSkip = 0;  // number of pre-root game moves stored in rbsList[1..]
-std::vector<AppliedMove> g_applied;
+AppliedMove g_applied[MAX_PLY];
+int g_appliedNum = 0;
 
 #ifdef NNUE_VERIFY_SYNC
 std::unique_ptr<Eval::NNUE::AccumulatorCaches> g_verifyCaches;
@@ -77,7 +79,7 @@ inline Square EleEyeToSquare(int sq) {
   return make_square(File(x - 3), Rank(12 - y));
 }
 
-bool MakeEleEyeMove(Position &pos, Eval::NNUE::AccumulatorStack &stack, std::vector<AppliedMove> &applied,
+bool MakeEleEyeMove(Position &pos, Eval::NNUE::AccumulatorStack &stack,
                     uint16_t wmv, bool givesCheck, bool &ok) {
   int src = wmv & 0xff;
   int dst = (wmv >> 8) & 0xff;
@@ -91,7 +93,7 @@ bool MakeEleEyeMove(Position &pos, Eval::NNUE::AccumulatorStack &stack, std::vec
       return false;
     }
     pos.do_null_move();
-    applied.push_back({wmv, Move::none(), false});
+    g_applied[g_appliedNum ++] = {wmv, Move::none(), false};
     return true;
   }
   if (src == dst) {
@@ -121,7 +123,7 @@ bool MakeEleEyeMove(Position &pos, Eval::NNUE::AccumulatorStack &stack, std::vec
   // do_move only needs for rule60/check10 counters and checkersBB.
   Dirties &dirties = stack.push(pos);
   pos.do_move(m, givesCheck, dirties);
-  applied.push_back({wmv, m, true});
+  g_applied[g_appliedNum ++] = {wmv, m, true};
   ok = true;
   return true;
 }
@@ -140,7 +142,7 @@ int EvalFullFen(const char *szFullFen) {
     return 0;
   }
   g_accumulators->reset();
-  g_applied.clear();
+  g_appliedNum = 0;
   Value v = g_network->evaluate(*g_position, *g_accumulators, *g_caches);
   return EvalToCentipawn(v, *g_position);
 }
@@ -177,11 +179,11 @@ void NNUEBeginSearch(int nRootMoveNum, ElefishFenBuilder fnFen, void *ctx) {
   fnFen(ctx, szFullFen, sizeof(szFullFen));
   g_rootValid = (g_position->set(szFullFen) == std::nullopt);
   g_accumulators->reset();
-  g_applied.clear();
+  g_appliedNum = 0;
   g_rootSkip = std::max(0, nRootMoveNum - 1);
 }
 
-int NNUEEvaluateMoves(const uint16_t *lpwMoves, const int8_t *lpcChk, int nMoveCount, ElefishFenBuilder fnFen, void *ctx) {
+int NNUEEvaluateMoves(int nMoveCount, ElefishFenBuilder fnFen, void *ctx) {
   int nPath;
   if (!g_network) {
     return 0;
@@ -193,29 +195,32 @@ int NNUEEvaluateMoves(const uint16_t *lpwMoves, const int8_t *lpcChk, int nMoveC
     return EvalFullFen(szFullFen);
   }
 
-  size_t common = 0;
-  size_t maxCommon = std::min(g_applied.size(), static_cast<size_t>(nPath));
-  while (common < maxCommon && g_applied[common].wmv == lpwMoves[g_rootSkip + common]) {
+  const PositionStruct *pPos = static_cast<const PositionStruct *>(ctx);
+  const RollbackStruct *rbs = pPos->rbsList + g_rootSkip + 1;
+
+  int common = 0;
+  int maxCommon = std::min(g_appliedNum, nPath);
+  while (common < maxCommon && g_applied[common].wmv == rbs[common].mvs.wmv) {
     common ++;
   }
 
   bool ok = true;
-  while (g_applied.size() > common) {
-    UndoAppliedMove(*g_position, *g_accumulators, g_applied.back());
-    g_applied.pop_back();
+  while (g_appliedNum > common) {
+    g_appliedNum --;
+    UndoAppliedMove(*g_position, *g_accumulators, g_applied[g_appliedNum]);
   }
-  for (int i = static_cast<int>(common); i < nPath && ok; i ++) {
-    int idx = g_rootSkip + i;
-    if (!MakeEleEyeMove(*g_position, *g_accumulators, g_applied, lpwMoves[idx], lpcChk[idx] > 0, ok)) {
+  for (int i = common; i < nPath && ok; i ++) {
+    uint16_t wmv = rbs[i].mvs.wmv;
+    if (!MakeEleEyeMove(*g_position, *g_accumulators, wmv, rbs[i].mvs.ChkChs > 0, ok)) {
       break;
     }
   }
 
   if (!ok) {
     // Rewind any partially applied moves and fall back for the rest of this search.
-    while (!g_applied.empty()) {
-      UndoAppliedMove(*g_position, *g_accumulators, g_applied.back());
-      g_applied.pop_back();
+    while (g_appliedNum > 0) {
+      g_appliedNum --;
+      UndoAppliedMove(*g_position, *g_accumulators, g_applied[g_appliedNum]);
     }
     char szFullFen[320];
     fnFen(ctx, szFullFen, sizeof(szFullFen));

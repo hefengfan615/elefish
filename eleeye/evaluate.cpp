@@ -19,16 +19,8 @@ void BuildNnueFen(void *ctx, char *buf, int bufSize) {
 }
 
 int PositionStruct::Evaluate(int vlAlpha, int vlBeta) const {
-  uint16_t wmvMoves[MAX_MOVE_NUM];
-  int8_t lcChk[MAX_MOVE_NUM];
-  int i, nCount = nMoveNum - 1;
+  int nCount = nMoveNum - 1;
   (void) vlAlpha;
   (void) vlBeta;
-  if (nCount > 0) {
-    for (i = 0; i < nCount; i ++) {
-      wmvMoves[i] = rbsList[i + 1].mvs.wmv;
-      lcChk[i] = rbsList[i + 1].mvs.ChkChs;
-    }
-  }
-  return NNUEEvaluateMoves(wmvMoves, lcChk, nCount, BuildNnueFen, const_cast<PositionStruct *>(this));
+  return NNUEEvaluateMoves(nCount, BuildNnueFen, const_cast<PositionStruct *>(this));
 }
