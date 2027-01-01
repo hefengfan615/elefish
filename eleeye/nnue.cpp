@@ -78,7 +78,7 @@ inline Square EleEyeToSquare(int sq) {
 }
 
 bool MakeEleEyeMove(Position &pos, Eval::NNUE::AccumulatorStack &stack, std::vector<AppliedMove> &applied,
-                    uint16_t wmv, bool &ok) {
+                    uint16_t wmv, bool givesCheck, bool &ok) {
   int src = wmv & 0xff;
   int dst = (wmv >> 8) & 0xff;
   Square fromSq, toSq;
@@ -116,9 +116,11 @@ bool MakeEleEyeMove(Position &pos, Eval::NNUE::AccumulatorStack &stack, std::vec
     return false;
   }
   m = Move::make(fromSq, toSq);
-  pos.ensure_check_info();
+  // NNUE features depend only on piece placement, not check squares; EleEye's
+  // move list already records whether this move gave check (ChkChs > 0), which
+  // do_move only needs for rule60/check10 counters and checkersBB.
   Dirties &dirties = stack.push(pos);
-  pos.do_move(m, pos.gives_check(m), dirties);
+  pos.do_move(m, givesCheck, dirties);
   applied.push_back({wmv, m, true});
   ok = true;
   return true;
@@ -179,7 +181,7 @@ void NNUEBeginSearch(int nRootMoveNum, ElefishFenBuilder fnFen, void *ctx) {
   g_rootSkip = std::max(0, nRootMoveNum - 1);
 }
 
-int NNUEEvaluateMoves(const uint16_t *lpwMoves, int nMoveCount, ElefishFenBuilder fnFen, void *ctx) {
+int NNUEEvaluateMoves(const uint16_t *lpwMoves, const int8_t *lpcChk, int nMoveCount, ElefishFenBuilder fnFen, void *ctx) {
   int nPath;
   if (!g_network) {
     return 0;
@@ -203,7 +205,8 @@ int NNUEEvaluateMoves(const uint16_t *lpwMoves, int nMoveCount, ElefishFenBuilde
     g_applied.pop_back();
   }
   for (int i = static_cast<int>(common); i < nPath && ok; i ++) {
-    if (!MakeEleEyeMove(*g_position, *g_accumulators, g_applied, lpwMoves[g_rootSkip + i], ok)) {
+    int idx = g_rootSkip + i;
+    if (!MakeEleEyeMove(*g_position, *g_accumulators, g_applied, lpwMoves[idx], lpcChk[idx] > 0, ok)) {
       break;
     }
   }
