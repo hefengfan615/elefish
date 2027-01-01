@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 OUT_DIR="${1:-../wasm}"
 mkdir -p "$OUT_DIR"
 
-CXXFLAGS="-O3 -std=c++17 -DNDEBUG -fno-exceptions -msimd128 -mrelaxed-simd \
+CXXFLAGS="-O3 -flto -std=c++17 -DNDEBUG -fno-exceptions -msimd128 -mrelaxed-simd \
 -msse -msse2 -mssse3 -msse4.1 \
 -DUSE_POPCNT -DUSE_SSE41 -DUSE_SSSE3 -DUSE_SSE2 \
 -DIS_64BIT -DARCH=wasm32 -DELEFISH_BROWSER"
