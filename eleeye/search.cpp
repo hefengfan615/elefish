@@ -54,6 +54,8 @@ const int LMR_MIN_DEPTH = 2;       // remaining child depth required for reducti
 const int CENTIPAWN_PER_PAWN = 100; // score unit: one pawn is 100 centipawns
 const int RFP_MAX_DEPTH = NULL_DEPTH + 1;
 const int RFP_MARGIN_PER_PLY = CENTIPAWN_PER_PAWN;
+// Delta pruning margin on top of the captured piece value in quiescence search.
+const int Q_DELTA_MARGIN = CENTIPAWN_PER_PAWN;
 
 // Logarithmic reduction table: reduction grows with ln(depth) * ln(move index),
 // since the cost of verifying late quiet moves grows roughly exponentially.
@@ -296,6 +298,21 @@ static int SearchQuiesc(PositionStruct &pos, int vlAlpha, int vlBeta) {
 
   while ((mv = MoveSort.NextQuiesc(bInCheck)) != 0) {
     if (pos.MakeMove(mv)) {
+      // Delta pruning: skip non-checking captures that cannot reach alpha even
+      // after adding the victim's material value plus a one-pawn margin.
+      if (!bInCheck && pos.LastMove().ChkChs <= 0 && pos.LastMove().CptDrw > 0) {
+        int pt = PIECE_TYPE(pos.LastMove().CptDrw);
+        // PreEval material values are in decipawns (pawn = 10), convert to cp.
+        int vlVictimCp = CENTIPAWN_PER_PAWN * PreEval.ucvlWhitePieces[pt][DST(mv)] /
+            PreEval.ucvlWhitePieces[PAWN_TYPE][0];
+        if (vlBest + vlVictimCp + Q_DELTA_MARGIN < vlAlpha) {
+          pos.UndoMakeMove();
+          if (Search2.bStop) {
+            return vlBest;
+          }
+          continue;
+        }
+      }
       vl = -SearchQuiesc(pos, -vlBeta, -vlAlpha);
       pos.UndoMakeMove();
       if (Search2.bStop) {
@@ -366,24 +383,42 @@ static int SearchCut(int vlBeta, int nDepth, bool bNoNull = false) {
 
   bInCheck = (Search.pos.LastMove().ChkChs > 0);
 
+  int vlStatic = 0;
+  bool bHasStatic = false;
   // Reverse futility pruning: at shallow non-PV nodes where static evaluation
   // already exceeds beta by the margin per remaining ply (in centipawns), the
   // position is strong enough that the quiet search is unlikely to refute it.
   if (!bInCheck && !bNoNull && nDepth <= RFP_MAX_DEPTH &&
       vlBeta > -WIN_VALUE && vlBeta < WIN_VALUE && Search.pos.NullOkay()) {
-    int vlStatic = Evaluate(Search.pos, vlBeta - 1, vlBeta);
+    vlStatic = Evaluate(Search.pos, vlBeta - 1, vlBeta);
+    bHasStatic = true;
     if (vlStatic < WIN_VALUE && vlStatic - nDepth * RFP_MARGIN_PER_PLY >= vlBeta) {
       return vlStatic;
     }
   }
 
-  // Null move pruning using the engine's NULL_DEPTH reduction.
-  if (Search.bNullMove && !bNoNull && !bInCheck && Search.pos.NullOkay()) {
+  // Null move pruning using the engine's NULL_DEPTH reduction. Only try a null
+  // move when the static evaluation supports beta, and do not return unverified
+  // mate scores from the null search (re-search them at the real depth instead).
+  bool bNullCond = Search.bNullMove && !bNoNull && !bInCheck && Search.pos.NullOkay();
+  if (bNullCond) {
+    if (!bHasStatic) {
+      vlStatic = Evaluate(Search.pos, vlBeta - 1, vlBeta);
+      bHasStatic = true;
+    }
+    if (vlStatic < vlBeta) {
+      bNullCond = false;
+    }
+  }
+  if (bNullCond) {
     Search.pos.NullMove();
     vl = -SearchCut(1 - vlBeta, nDepth - NULL_DEPTH - 1, NO_NULL);
     Search.pos.UndoNullMove();
     if (Search2.bStop) {
       return vlBest;
+    }
+    if (vl > WIN_VALUE) {
+      vl = vlBeta;
     }
     if (vl >= vlBeta) {
       if (Search.pos.NullSafe()) {
@@ -793,7 +828,7 @@ void SearchMain(int nDepth) {
 
   {
     uint16_t wmvFinalPv[LIMIT_DEPTH + 2];
-    BuildHashPvLine(mvBest, wmvFinalPv, 64);
+    BuildHashPvLine(mvBest, wmvFinalPv, LIMIT_DEPTH);
     if (wmvFinalPv[0] != 0) {
       memcpy(Search2.wmvPvLine, wmvFinalPv, sizeof(wmvFinalPv));
       mvBest = wmvFinalPv[0];

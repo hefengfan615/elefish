@@ -77,8 +77,10 @@ struct MoveSortStruct {
     SetHistory();
     ShellSort();
   }
+  // Include equal-value captures (wvl == 1) in quiescence so that even trades
+  // are resolved beyond the horizon; skip only losing captures (wvl == 0).
   int NextQuiesc(bool bNextAll = false) {
-    if (nMoveIndex < nMoveNum && (bNextAll || mvs[nMoveIndex].wvl > 1)) {
+    if (nMoveIndex < nMoveNum && (bNextAll || mvs[nMoveIndex].wvl > 0)) {
       nMoveIndex ++;
       return mvs[nMoveIndex - 1].wmv;
     } else {
